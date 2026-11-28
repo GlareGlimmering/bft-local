@@ -1,0 +1,374 @@
+#!/bin/sh
+. /usr/share/libubox/jshn.sh
+
+backend=/usr/sbin/device-egress
+leases=/tmp/dhcp.leases
+relay_config=/etc/device-egress/wg-hui/sing-box.json
+relay_service=/etc/init.d/device-egress-hy2-test
+
+relay_target() {
+    [ -f "$relay_config" ] && [ -x "$relay_service" ] &&
+        ucode /usr/libexec/device-egress-relay.uc "$relay_config" 2>/dev/null
+}
+
+valid_ipv4() {
+    case "$1" in ''|*[!0-9.]*) return 1 ;; esac
+    printf '%s\n' "$1" | awk -F. '
+        NF != 4 || $1 < 1 || $1 == 127 || $1 >= 224 { exit 1 }
+        { for (i=1; i<=4; i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i > 255) exit 1 }'
+}
+
+valid_port() {
+    case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
+    [ "${#1}" -le 5 ] && [ "$1" -le 65535 ]
+}
+
+relay_listening() {
+    "$relay_service" status >/dev/null 2>&1 &&
+        netstat -uln | awk -v endpoint="127.0.0.1:$1" '
+            $1 == "udp" && $4 == endpoint { found=1 } END { exit !found }'
+}
+
+set_relay_target() (
+    json_load "$(cat)" >/dev/null 2>&1 || { result error '请求格式无效'; exit; }
+    json_get_vars current address port
+    valid_ipv4 "$address" && valid_port "$port" ||
+        { result error '请输入落地机的 IPv4 地址和有效的 UDP 端口'; exit; }
+    lock /var/lock/device-egress.lock || { result error '无法锁定设备出口'; exit; }
+    scratch=
+    trap 'if [ -n "$scratch" ]; then rm -f "$scratch/old" "$scratch/new"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
+    trap 'exit 1' HUP INT TERM
+
+    target=$(relay_target) || { result error '找不到受支持的本机 UDP 转发配置'; exit; }
+    read -r listen old_address old_port <<EOF
+$target
+EOF
+    if [ "$current" != "$old_address:$old_port" ]; then
+        result error '转发目标已变更，请刷新页面后重试'
+        exit
+    fi
+    if [ "$current" = "$address:$port" ]; then result ok ''; exit; fi
+
+    was_running=0
+    "$relay_service" status >/dev/null 2>&1 && was_running=1
+    umask 077
+    scratch=$(mktemp -d "${relay_config%/*}/.relay-target.XXXXXX") ||
+        { result error '无法创建临时配置'; exit; }
+    if ! cp -p "$relay_config" "$scratch/old" ||
+       ! ucode /usr/libexec/device-egress-relay.uc "$relay_config" "$address" "$port" > "$scratch/new" 2>/dev/null ||
+       ! /usr/bin/sing-box check -c "$scratch/new" >/dev/null 2>&1 ||
+       ! mv "$scratch/new" "$relay_config"; then
+        result error '新配置校验或保存失败'
+        exit
+    fi
+    if [ "$was_running" = 0 ]; then result ok '已保存，启动转发服务后生效'; exit; fi
+    if "$relay_service" restart >/dev/null 2>&1; then
+        for attempt in 1 2 3 4 5; do
+            if relay_listening "$listen"; then result ok ''; exit; fi
+            sleep 1
+        done
+    fi
+    if mv "$scratch/old" "$relay_config" && "$relay_service" restart >/dev/null 2>&1; then
+        result error '转发监听未恢复，已回退原配置并重新启动服务'
+    else
+        result error '转发启动失败，无法自动恢复原配置或服务'
+    fi
+)
+
+active_leases() {
+    [ -r "$leases" ] || return 0
+    awk -v now="$(date +%s)" '
+        $1 ~ /^[0-9]+$/ && ($1 == 0 || $1 > now) && $3 ~ /^[0-9.]+$/ {
+            print tolower($2), $3, "dhcp", $4
+        }
+    ' "$leases"
+}
+
+discovered_devices() {
+    {
+        active_leases
+        ip -4 neigh show dev br-lan | awk '
+            $1 ~ /^[0-9.]+$/ && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE|PERMANENT|NOARP)$/ {
+                for (i = 2; i < NF; i++)
+                    if ($i == "lladdr") print tolower($(i+1)), $1, "neighbor", "*"
+            }'
+    } | awk '!seen[$2]++'
+}
+
+on_shared_lan() {
+    ip -4 route get "$1" 2>/dev/null | grep -Eq ' dev br-lan([[:space:]]|$)'
+}
+
+result() {
+    json_init
+    json_add_string result "$1"
+    json_add_string message "$2"
+    json_dump
+}
+
+configured_peer() {
+    [ "$(uci -q get "network.$1.proto")" = wireguard ] || return 1
+    uci -q show network | awk -F= -v type="wireguard_$1" '
+        $2 == type {
+            sub(/^network\./, "", $1)
+            name = $1
+            count++
+        }
+        END { if (count == 1) print name; else exit 1 }'
+}
+
+key_format() {
+    [ "${#1}" = 44 ] &&
+        printf '%s\n' "$1" | grep -Eq '^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$' &&
+        [ "$1" != 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=' ]
+}
+
+replace_public_key() (
+    json_load "$(cat)" >/dev/null 2>&1 || { result error '请求格式无效'; exit; }
+    json_get_vars outlet current key
+    case "$outlet" in
+        wg_egress|wg_egress[2-9]|wg_egress[1-9][0-9]) ;;
+        *) result error '未找到专用 WG 出口'; exit ;;
+    esac
+    "$backend" outlets | cut -d ' ' -f 1 | grep -Fxq "$outlet" ||
+        { result error '未找到专用 WG 出口'; exit; }
+    key_format "$current" && key_format "$key" ||
+        { result error '请输入有效的 WireGuard 公钥'; exit; }
+
+    lock /var/lock/device-egress.lock || { result error '无法锁定设备出口'; exit; }
+    scratch=
+    trap 'if [ -n "$scratch" ]; then rm -f "$scratch/current" "$scratch/next"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
+    trap 'exit 1' HUP INT TERM
+
+    peers=$(wg show "$outlet" peers 2>/dev/null) || { result error '请先启动 WG 接口'; exit; }
+    [ "$peers" = "$current" ] ||
+        { result error '接口必须只有一个对端，且公钥须与页面所示一致。请刷新后重试'; exit; }
+    [ "$(wg show "$outlet" public-key 2>/dev/null)" != "$key" ] ||
+        { result error '落地公钥不能与本机公钥相同'; exit; }
+    if [ "$current" = "$key" ]; then result ok ''; exit; fi
+
+    section=
+    if [ "$(uci -q get "network.$outlet.proto")" = wireguard ]; then
+        section=$(configured_peer "$outlet") ||
+            { result error '接口须配置且仅配置一个 WG 对端'; exit; }
+        if [ -n "$(uci changes network)" ] ||
+           [ "$(uci -q get "network.$section.public_key")" != "$current" ] ||
+           [ "$(uci -q get "network.$section.endpoint_host")" != 127.0.0.1 ]; then
+            result error '请先应用待保存的网络配置，并确认对端地址为 127.0.0.1、配置公钥与运行状态一致'
+            exit
+        fi
+    fi
+
+    umask 077
+    scratch=$(mktemp -d /tmp/device-egress-key.XXXXXX) ||
+        { result error '无法创建临时配置'; exit; }
+    if ! wg showconf "$outlet" > "$scratch/current" 2>/dev/null ||
+       ! grep -Eq '^Endpoint = 127\.0\.0\.1:[0-9]+$' "$scratch/current" ||
+       ! awk -v old="$current" -v new="$key" '
+            $1 == "PublicKey" && $3 == old { $0 = "PublicKey = " new; replaced++ }
+            { print }
+            END { exit replaced != 1 }' "$scratch/current" > "$scratch/next"; then
+        result error '仅支持通过 127.0.0.1 转发的单对端 WG 接口'
+        exit
+    fi
+
+    if wg syncconf "$outlet" "$scratch/next" 2>/dev/null &&
+       [ "$(wg show "$outlet" peers 2>/dev/null)" = "$key" ]; then
+        if [ -z "$section" ] ||
+           { uci -q set "network.$section.public_key=$key" && uci -q commit network; }; then
+            result ok ''
+            exit
+        fi
+        uci -q revert "network.$section.public_key"
+    fi
+    if wg syncconf "$outlet" "$scratch/current" 2>/dev/null &&
+       [ "$(wg show "$outlet" peers 2>/dev/null)" = "$current" ]; then
+        result error '应用失败，已恢复原对端公钥'
+    else
+        result error '应用失败，无法确认恢复结果。请检查 WG 接口'
+    fi
+)
+
+report_status() {
+    json_init
+    offload=0
+    for option in flow_offloading flow_offloading_hw; do
+        [ "$(uci -q get "firewall.@defaults[0].$option")" != 1 ] || offload=1
+    done
+    json_add_boolean offload "$offload"
+    homeproxy=absent
+    if [ -x /etc/init.d/homeproxy ]; then
+        homeproxy=stopped
+        /etc/init.d/homeproxy status >/dev/null 2>&1 && homeproxy=running
+    fi
+    json_add_string homeproxy "$homeproxy"
+    tun=0
+    ip link show singtun0 >/dev/null 2>&1 && tun=1
+    json_add_boolean homeproxy_tun "$tun"
+    json_add_array outlets
+    while read -r iface table; do
+        [ -n "$iface" ] || continue
+        tunnel=0
+        ip -o link show dev "$iface" 2>/dev/null | grep -Eq '(<|,)UP(,|>)' && tunnel=1
+        json_add_object ''
+        json_add_string interface "$iface"
+        json_add_boolean up "$tunnel"
+        public_key=$(wg show "$iface" public-key 2>/dev/null)
+        if key_format "$public_key"; then
+            json_add_string public_key "$public_key"
+        fi
+        peer=$(wg show "$iface" peers 2>/dev/null)
+        peer_editable=0
+        if key_format "$peer"; then
+            json_add_string peer_key "$peer"
+            wg show "$iface" endpoints 2>/dev/null |
+                awk -v key="$peer" '$1 == key && $2 ~ /^127\.0\.0\.1:[0-9]+$/ { ok=1 } END { exit !ok }' &&
+                peer_editable=1
+        fi
+        persistent=0
+        [ "$(uci -q get "network.$iface.proto")" != wireguard ] || persistent=1
+        json_add_boolean peer_editable "$peer_editable"
+        json_add_boolean persistent "$persistent"
+        handshake=$(wg show "$iface" latest-handshakes 2>/dev/null | awk '$2 > last {last=$2} END {print last+0}')
+        json_add_int handshake "$handshake"
+        json_close_object
+    done <<EOF
+$("$backend" outlets)
+EOF
+    json_close_array
+    if target=$(relay_target); then
+        read -r listen address port <<EOF
+$target
+EOF
+        json_add_object relay
+        json_add_int listen "$listen"
+        json_add_string address "$address"
+        json_add_int port "$port"
+        running=0
+        relay_listening "$listen" && running=1
+        json_add_boolean running "$running"
+        json_close_object
+    fi
+    forward=$(nft list chain inet fw4 device_egress_shared_forward 2>/dev/null)
+    json_add_array bindings
+    while read -r ip mac dns iface table; do
+        [ -n "$ip" ] || continue
+        json_add_object ''
+        json_add_string ip "$ip"
+        json_add_string mac "$mac"
+        json_add_string dns "$dns"
+        json_add_string interface "$iface"
+        ready=0
+        diagnostic=$("$backend" diagnose "$ip" 2>&1) && ready=1
+        json_add_string diagnostic "$diagnostic"
+        drops=$(printf '%s\n' "$forward" | awk -v mac="$mac" -v iface="$iface" '
+            index($0, "ether saddr " mac) && index($0, "oifname != \"" iface "\"") && / drop/ {
+                for (i=1; i<NF; i++) if ($i == "packets") { print $(i+1); exit }
+            }')
+        guard=0
+        [ -z "$drops" ] || guard=1
+        [ "$guard" = 1 ] || ready=0
+        json_add_boolean policy_ready "$ready"
+        json_add_boolean guard_loaded "$guard"
+        json_add_string drops "${drops:-0}"
+        json_close_object
+    done <<EOF
+$("$backend" bindings)
+EOF
+    json_close_array
+    json_add_array devices
+    while IFS=' ' read -r mac ip source name; do
+        [ "$source" = binding ] || on_shared_lan "$ip" || continue
+        json_add_object ''
+        json_add_string mac "$mac"
+        json_add_string ip "$ip"
+        json_add_string source "$source"
+        json_add_string name "$name"
+        json_close_object
+    done <<EOF
+$({
+    discovered_devices
+    "$backend" bindings | awk '{print $2, $1, "binding", "*"}'
+} | awk '!seen[$2]++')
+EOF
+    json_close_array
+    json_dump
+}
+
+apply_binding() {
+    json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; return; }
+    json_get_vars ip mac dns outlet
+    case "$ip" in
+        ''|*[!0-9.]*) result error 'Invalid IPv4 address'; return ;;
+    esac
+    case "$mac" in
+        ''|*[!0-9A-Fa-f:]*) result error 'Invalid MAC address'; return ;;
+    esac
+    mac=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
+    if ! discovered_devices | awk -v mac="$mac" -v ip="$ip" '$1 == mac && $2 == ip { found=1 } END {exit !found}' ||
+       ! on_shared_lan "$ip"; then
+        result error 'The selected IPv4 and MAC must match a discovered device on br-lan'
+        return
+    fi
+    message=$("$backend" apply "$ip" "$mac" "$dns" "${outlet:-wg_egress}" 2>&1)
+    case "$?" in
+        0) result ok '' ;;
+        3) result pending "$message" ;;
+        *) result error "$message" ;;
+    esac
+}
+
+report_homeproxy_nodes() {
+    json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; return; }
+    json_get_var previous revision
+    outlets=$("$backend" outlets)
+    revision=$({
+        sha256sum /etc/config/homeproxy /etc/config/device-egress 2>/dev/null
+        printf '%s\n' "$outlets"
+    } | sha256sum | awk '{print $1}')
+    json_init
+    json_add_string revision "$revision"
+    if [ "$previous" = "$revision" ]; then
+        json_dump
+        return
+    fi
+
+    json_add_array nodes
+    for node in $(uci -q -c /etc/config show homeproxy |
+        sed -n 's/^homeproxy\.\([a-zA-Z0-9_]*\)=node$/\1/p'); do
+        json_add_object ''
+        json_add_string id "$node"
+        json_add_string label "$(uci -q -c /etc/config get "homeproxy.$node.label" || echo "$node")"
+        json_add_string type "$(uci -q -c /etc/config get "homeproxy.$node.type")"
+        json_close_object
+    done
+    json_close_array
+    json_add_array links
+    while read -r iface table; do
+        node=$(uci -q -c /etc/config get "device-egress.$iface.homeproxy_node") || continue
+        json_add_object ''
+        json_add_string interface "$iface"
+        json_add_string node "$node"
+        json_close_object
+    done <<EOF
+$outlets
+EOF
+    json_close_array
+    json_dump
+}
+
+case "${1:-}:${2:-}" in
+    list:) printf '%s\n' '{"status":{},"homeproxyNodes":{"revision":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"}}' ;;
+    call:status) report_status ;;
+    call:homeproxyNodes) report_homeproxy_nodes ;;
+    call:bind) apply_binding ;;
+    call:setPeerKey) replace_public_key ;;
+    call:setRelayTarget) set_relay_target ;;
+    call:unbind)
+        json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; exit; }
+        json_get_var ip ip
+        case "$ip" in ''|*[!0-9.]*) result error 'Invalid IPv4 address'; exit ;; esac
+        if message=$("$backend" unbind "$ip" 2>&1); then result ok ''; else result error "$message"; fi
+        ;;
+    *) exit 1 ;;
+esac

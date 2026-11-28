@@ -1,0 +1,17 @@
+# The dedicated LAN may forward IPv4 only through its assigned WG device.
+chain device_egress_allow {
+}
+
+chain device_egress_forward {
+    type filter hook forward priority -50; policy accept;
+    iifname "br-wg" meta nfproto != ipv4 counter drop
+    iifname "br-wg" oifname != "wg_egress" counter drop
+    oifname "br-wg" iifname != "wg_egress" counter drop
+}
+
+# Permit DHCPv4 to the router. Clients use an external DNS address via WG.
+chain device_egress_input {
+    type filter hook input priority -50; policy accept;
+    iifname "br-wg" meta nfproto ipv4 udp sport 68 udp dport 67 return
+    iifname "br-wg" counter drop
+}

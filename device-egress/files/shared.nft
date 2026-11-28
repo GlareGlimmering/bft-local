@@ -1,0 +1,30 @@
+chain device_egress_allow {
+    iifname "br-lan" oifname "wg_egress" ether saddr $de_mac ip saddr $de_ip counter accept
+}
+
+chain device_egress_shared_forward {
+    type filter hook forward priority -51; policy accept;
+    iifname "br-lan" ip saddr $de_ip ether saddr != $de_mac counter drop
+    iifname "br-lan" ether saddr $de_mac meta nfproto != ipv4 counter drop
+    iifname "br-lan" ether saddr $de_mac ip saddr != $de_ip counter drop
+    iifname "br-lan" ether saddr $de_mac oifname != "wg_egress" counter drop
+    oifname "br-lan" ip daddr $de_ip iifname != "wg_egress" counter drop
+}
+
+chain device_egress_shared_input {
+    type filter hook input priority -51; policy accept;
+    iifname "br-lan" ether saddr $de_mac meta nfproto ipv4 udp sport 68 udp dport 67 return
+    iifname "br-lan" ether saddr $de_mac counter drop
+}
+
+chain device_egress_shared_dns {
+    type nat hook prerouting priority -105; policy accept;
+    iifname "br-lan" ether saddr $de_mac ip saddr $de_ip meta l4proto { tcp, udp } th dport 53 dnat ip to $de_dns
+}
+
+# HomeProxy marks forwarded packets in mangle prerouting. Clear its mark
+# for the bound device after DNAT and before the IPv4 route lookup.
+chain device_egress_shared_route {
+    type filter hook prerouting priority -90; policy accept;
+    iifname "br-lan" ether saddr $de_mac ip saddr $de_ip meta mark 0x66 counter meta mark set 0
+}

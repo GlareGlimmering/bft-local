@@ -1,0 +1,5 @@
+#!/bin/sh /etc/rc.common
+START=98
+STOP=10
+start() { /usr/sbin/device-egress enable; }
+stop() { /usr/sbin/device-egress disable; }

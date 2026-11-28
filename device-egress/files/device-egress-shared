@@ -1,0 +1,250 @@
+#!/bin/sh
+set -eu
+
+binding=/etc/nftables.d/86-device-egress-shared.nft
+priority=1
+command=${1:-status}
+case "$command" in
+    apply|bind|unbind|enable|disable)
+        lock /var/lock/device-egress.lock
+        scratch=
+        trap 'if [ -n "$scratch" ]; then rm -f "$scratch/old" "$scratch/new" "$scratch/rows"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
+        ;;
+esac
+
+valid_ip() {
+    printf '%s\n' "$1" | awk -F. '
+        NF != 4 || $1 < 1 || $1 >= 224 || $1 == 127 { exit 1 }
+        { for (i=1; i<=4; i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i > 255) exit 1 }'
+}
+
+outlet_table() {
+    case "$1" in
+        wg_egress) echo 18473 ;;
+        wg_egress[2-9]|wg_egress[1-9][0-9]) echo "$((18472 + ${1#wg_egress}))" ;;
+        *) return 1 ;;
+    esac
+}
+
+bindings() {
+    [ -r "$binding" ] || return 0
+    awk '
+        $1 == "#" && $2 == "device-egress-binding" { print $3, $4, $5, $6, $7; rows++ }
+        $1 == "define" { legacy[$2] = $4 }
+        END {
+            if (!rows && legacy["de_ip"] != "")
+                print legacy["de_ip"], tolower(legacy["de_mac"]), legacy["de_dns"], "wg_egress", 18473
+        }' "$binding"
+}
+
+outlets() {
+    {
+        printf '%s\n' wg_egress
+        wg show interfaces | tr ' ' '\n'
+        uci -q show network | sed -n "s/^network\.\([A-Za-z0-9_]*\)\.proto='wireguard'$/\1/p"
+        bindings | awk '{print $4}'
+    } | sort -u | while IFS= read -r dev; do
+        if table=$(outlet_table "$dev"); then
+            printf '%s %s\n' "$dev" "$table"
+        fi
+    done
+}
+
+check_offload() {
+    local option
+    for option in flow_offloading flow_offloading_hw; do
+        [ "$(uci -q get "firewall.@defaults[0].$option" || :)" != 1 ] ||
+            { echo "Disable $option before enabling device egress" >&2; return 1; }
+    done
+}
+
+rules_at() {
+    ip -4 rule show pref "$1" | sed 's/^[0-9]*:[[:space:]]*//'
+}
+
+check_priorities() {
+    local previous expected rule
+    previous=$(rules_at 0)
+    [ -z "$(printf '%s\n' "$previous" | grep -Fvx -e 'from all lookup local' -e 'from all fwmark 0x66 lookup 100' || :)" ] &&
+        [ "$(printf '%s\n' "$previous" | grep -Fxc 'from all lookup local')" = 1 ] ||
+        { echo 'IPv4 routing priority 0 contains an unsupported policy' >&2; return 1; }
+    expected=$(printf '%s\n' "$1" | awk 'NF == 5 {print "from " $1 " iif br-lan lookup " $5}')
+    rules_at "$priority" | while IFS= read -r rule; do
+        [ -z "$rule" ] || printf '%s\n' "$expected" | grep -Fxq "$rule" ||
+            { echo "IPv4 routing priority $priority contains an unrelated policy" >&2; exit 1; }
+    done
+}
+
+guard_loaded() {
+    nft list chain inet fw4 device_egress_shared_forward 2>/dev/null |
+        awk -v mac="$2" -v dev="$4" '
+            index($0, "ether saddr " mac) && index($0, "oifname != \"" dev "\"") && / drop/ { found=1 }
+            END { exit !found }'
+}
+
+wireguard_ready() {
+    ip -o link show dev "$1" 2>/dev/null | grep -Eq '(<|,)UP(,|>)' &&
+        wg show "$1" allowed-ips 2>/dev/null | grep -Eq '(^|[[:space:],])0\.0\.0\.0/0([[:space:],]|$)' ||
+        { echo "$1 needs an active WireGuard peer for 0.0.0.0/0" >&2; return 1; }
+}
+
+check_path() {
+    rules_at "$priority" | grep -Fxq "from $1 iif br-lan lookup $5" ||
+        { echo "IPv4 policy for $1 is missing" >&2; return 1; }
+    ip -4 route get "$3" from "$1" iif br-lan mark 0 2>/dev/null |
+        grep -Eq " dev $4 table $5([[:space:]]|$)" ||
+        { echo "IPv4 routing for $1 does not use $4" >&2; return 1; }
+}
+
+delete_rules() {
+    ip -4 rule del pref "$priority" from "$1" iif br-lan lookup "$5" 2>/dev/null || :
+    ip -4 rule del pref 18000 from "$1" iif br-lan lookup "$5" 2>/dev/null || :
+}
+
+delete_route() {
+    ip -4 route del default dev "$4" table "$5" 2>/dev/null || :
+}
+
+enable_binding() {
+    local routes new_route=0
+    guard_loaded "$@" || { echo "Firewall guard for $1 is missing" >&2; return 1; }
+    wireguard_ready "$4" || return 1
+    routes=$(ip -4 route show table "$5" 2>/dev/null | sed 's/[[:space:]]*$//')
+    case "$routes" in
+        '') ip -4 route add default dev "$4" table "$5" || return 1; new_route=1 ;;
+        "default dev $4"|"default dev $4 scope link") ;;
+        *) echo "Routing table $5 is occupied" >&2; return 1 ;;
+    esac
+    if ! rules_at "$priority" | grep -Fxq "from $1 iif br-lan lookup $5"; then
+        if ! ip -4 rule add pref "$priority" from "$1" iif br-lan lookup "$5"; then
+            [ "$new_route" = 0 ] || delete_route "$@"
+            return 1
+        fi
+    fi
+    check_path "$@" || return 1
+    ip -4 rule del pref 18000 from "$1" iif br-lan lookup "$5" 2>/dev/null || :
+}
+
+enable_bindings() {
+    local ready=0 ip mac dns dev table
+    [ -n "$1" ] || return 0
+    check_offload && check_priorities "$1" || return 1
+    while read -r ip mac dns dev table; do
+        enable_binding "$ip" "$mac" "$dns" "$dev" "$table" || ready=1
+    done <<EOF
+$1
+EOF
+    return "$ready"
+}
+
+save_firewall() {
+    if [ -s "$scratch/rows" ]; then
+        awk -f /usr/share/device-egress/shared.awk "$scratch/rows" > "$scratch/new" || return 1
+    fi
+    if [ -f "$binding" ]; then
+        cp -p "$binding" "$scratch/old" || return 1
+    fi
+    if [ -s "$scratch/new" ]; then
+        mv "$scratch/new" "$binding" || return 1
+    else
+        rm -f "$binding" || return 1
+    fi
+    if fw4 check && fw4 reload; then
+        return 0
+    fi
+    if [ -e "$scratch/old" ]; then
+        mv "$scratch/old" "$binding" || return 1
+    else
+        rm -f "$binding" || return 1
+    fi
+    fw4 reload || :
+    return 1
+}
+
+case "$command" in
+    bindings) bindings; exit ;;
+    outlets) outlets; exit ;;
+esac
+
+rows=$(bindings)
+case "$command" in
+    bind|apply)
+        [ "$#" -eq 4 ] || [ "$#" -eq 5 ] ||
+            { echo 'Usage: device-egress apply CLIENT_IPV4 CLIENT_MAC DNS_IPV4 [WIREGUARD_INTERFACE]' >&2; exit 2; }
+        ip=$2
+        mac=$(printf '%s' "$3" | tr A-F a-f)
+        dns=$4
+        dev=${5:-wg_egress}
+        valid_ip "$ip" && valid_ip "$dns" &&
+            printf '%s\n' "$mac" | grep -Eq '^([0-9a-f]{2}:){5}[0-9a-f]{2}$' &&
+            table=$(outlet_table "$dev") &&
+            outlets | grep -Fxq "$dev $table" ||
+            { echo 'Invalid device address, DNS, or WireGuard interface' >&2; exit 2; }
+        check_offload
+        check_priorities "$rows"
+        [ "$(rules_at 18000)" != 'from all iif br-wg lookup 18473' ] ||
+            { echo 'Disable the dedicated br-wg policy first' >&2; exit 1; }
+        if printf '%s\n' "$rows" | awk -v ip="$ip" -v mac="$mac" '$1 == ip || $2 == mac { found=1 } END { exit !found }'; then
+            echo 'This IP or MAC is already bound' >&2
+            exit 1
+        fi
+        scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
+        if [ -n "$rows" ]; then
+            printf '%s\n' "$rows" > "$scratch/rows"
+        fi
+        printf '%s %s %s %s %s\n' "$ip" "$mac" "$dns" "$dev" "$table" >> "$scratch/rows"
+        save_firewall
+        /etc/init.d/device-egress enable || exit 3
+        enable_binding "$ip" "$mac" "$dns" "$dev" "$table" || exit 3
+        ;;
+    enable) enable_bindings "$rows" ;;
+    disable)
+        [ -n "$rows" ] || exit 0
+        printf '%s\n' "$rows" | while read -r ip mac dns dev table; do
+            delete_rules "$ip" "$mac" "$dns" "$dev" "$table"
+            delete_route "$ip" "$mac" "$dns" "$dev" "$table"
+        done
+        ;;
+    unbind)
+        [ -n "$rows" ] || exit 0
+        if [ "$#" = 1 ] && [ "$(printf '%s\n' "$rows" | wc -l)" = 1 ]; then
+            set -- unbind "${rows%% *}"
+        fi
+        [ "$#" = 2 ] && { [ "$2" = --all ] || valid_ip "$2"; } ||
+            { echo 'Usage: device-egress unbind CLIENT_IPV4' >&2; exit 2; }
+        removed=$(printf '%s\n' "$rows" | awk -v ip="$2" '$1 == ip || ip == "--all"')
+        [ -n "$removed" ] || exit 0
+        scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
+        printf '%s\n' "$rows" | awk -v ip="$2" '$1 != ip && ip != "--all"' > "$scratch/rows"
+        save_firewall
+        while read -r ip mac dns dev table; do
+            delete_rules "$ip" "$mac" "$dns" "$dev" "$table"
+            if ! awk -v dev="$dev" '$4 == dev { found=1 } END { exit !found }' "$scratch/rows"; then
+                delete_route "$ip" "$mac" "$dns" "$dev" "$table"
+            fi
+        done <<EOF
+$removed
+EOF
+        [ -s "$scratch/rows" ] || /etc/init.d/device-egress disable
+        ;;
+    diagnose)
+        check_offload
+        check_priorities "$rows"
+        [ -n "$rows" ] || exit 1
+        if [ "$#" = 2 ]; then
+            rows=$(printf '%s\n' "$rows" | awk -v ip="$2" '$1 == ip')
+            [ -n "$rows" ] || exit 1
+        fi
+        printf '%s\n' "$rows" | while read -r ip mac dns dev table; do
+            guard_loaded "$ip" "$mac" "$dns" "$dev" "$table" &&
+                wireguard_ready "$dev" &&
+                check_path "$ip" "$mac" "$dns" "$dev" "$table" || exit 1
+        done
+        ;;
+    status)
+        printf '%s\n' "$rows"
+        ip -4 rule show pref "$priority"
+        nft list chain inet fw4 device_egress_shared_forward
+        ;;
+    *) exit 2 ;;
+esac

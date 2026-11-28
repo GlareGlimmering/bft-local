@@ -1,0 +1,15 @@
+{
+  "luci-app-device-egress": {
+    "description": "View and manage device egress bindings",
+    "read": {
+      "ubus": {
+        "luci.device-egress": ["status", "homeproxyNodes"]
+      }
+    },
+    "write": {
+      "ubus": {
+        "luci.device-egress": ["bind", "unbind", "setPeerKey", "setRelayTarget"]
+      }
+    }
+  }
+}

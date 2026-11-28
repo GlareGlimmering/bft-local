@@ -1,0 +1,7 @@
+case "$ACTION:$INTERFACE" in
+    ifup:wg_egress|ifup:wg_egress[2-9]|ifup:wg_egress[1-9][0-9]|ifup:wg_lan)
+        if /etc/init.d/device-egress enabled; then
+            /usr/sbin/device-egress enable || logger -t device-egress 'Dedicated LAN policy is not ready'
+        fi
+        ;;
+esac
