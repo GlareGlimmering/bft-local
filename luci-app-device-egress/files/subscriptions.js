@@ -156,8 +156,10 @@ return view.extend({
 					settled(() => requireOK(useNode(source.id, source.revision, String(index))));
 			};
 			const optionsForm = () => {
-				const auto = E('input', { type: 'checkbox', checked: options.auto === '1' });
-				const via = E('input', { type: 'checkbox', checked: options.via === '1' });
+				const auto = E('input', { type: 'checkbox' });
+				const via = E('input', { type: 'checkbox' });
+				auto.checked = options.auto === '1';
+				via.checked = options.via === '1';
 				const hour = E('select', { class: 'cbi-input-select' }, Array.from({ length: 24 }, (_, value) =>
 					E('option', { value }, [String(value).padStart(2, '0') + ':00'])));
 				hour.value = options.hour;
@@ -165,10 +167,10 @@ return view.extend({
 					placeholder: 'http://127.0.0.1:8080', spellcheck: 'false' });
 				const agent = E('input', { type: 'text', class: 'cbi-input-text', value: options.userAgent,
 					maxlength: 256, placeholder: 'v2rayN', spellcheck: 'false' });
-				const hourField = E('label', { class: 'bft-field', hidden: !auto.checked }, [
+				const hourField = E('label', { class: 'bft-field', hidden: auto.checked ? null : '' }, [
 					E('span', {}, ['每日更新时间（路由器时间）']), hour
 				]);
-				const proxyField = E('label', { class: 'bft-field', hidden: !via.checked }, [
+				const proxyField = E('label', { class: 'bft-field', hidden: via.checked ? null : '' }, [
 					E('span', {}, ['HTTP 或 SOCKS5h 代理地址']), proxy
 				]);
 				auto.addEventListener('change', () => { hourField.hidden = !auto.checked; });
@@ -320,7 +322,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v15.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v16.css') }),
 			E('h2', { class: 'bft-brand' }, [
 				E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 订阅管理'
 			]), body
