@@ -61,7 +61,6 @@ return view.extend({
 		const body = E('div');
 		const nodeList = E('div');
 		let drafts = [];
-		let editing = null;
 		let stateOutlets = [];
 		const syncNodeChoices = () => {
 			const nodes = homeproxyNodes.nodes || [];
@@ -77,12 +76,13 @@ return view.extend({
 					choices.push({ value: 'hp:' + node.id, label: node.label + '（未关联 WG 出口）', disabled: true });
 			}
 			for (const outlet of body.querySelectorAll('.device-egress-outlet')) {
-				const draft = drafts[Number(outlet.dataset.row)];
+				const previous = outlet.value || outlet.dataset.initial;
 				dom.content(outlet, [
 					E('option', { value: '' }, ['选择出站']),
 					...choices.map(choice => E('option', { value: choice.value, disabled: choice.disabled || null }, [choice.label]))
 				]);
-				outlet.value = stateOutlets.some(item => item.interface === draft.outlet) ? draft.outlet : '';
+				outlet.value = stateOutlets.some(item => item.interface === previous) ? previous : '';
+				delete outlet.dataset.initial;
 			}
 			dom.content(nodeList, nodes.length
 				? nodes.map(node => E('div', {}, [node.label + (node.type ? ' · ' + node.type : '')]))
@@ -161,7 +161,8 @@ return view.extend({
 				controls.push(E('label', {}, ['落地公钥 ', key]));
 				controls.push(E('button', { type: 'button', class: 'btn cbi-button', click: event => {
 					if (window.confirm('替换落地公钥？使用此出口的设备将在重新握手前断流。'))
-						run(event.currentTarget, () => setPeerKey(outlet.interface, outlet.peer_key, key.value.trim()));
+						run(event.currentTarget, () => setPeerKey(outlet.interface, outlet.peer_key, key.value.trim()))
+							.then(() => ui.hideModal());
 				} }, ['更新落地公钥']));
 			}
 			if (writable) {
@@ -173,11 +174,24 @@ return view.extend({
 						const udpPort = port.value;
 						if (host + ':' + udpPort !== current &&
 							window.confirm('将本机 UDP 转发目标改为 ' + host + ':' + udpPort + '？'))
-							run(event.currentTarget, () => setRelayTarget(current, host, udpPort));
+							run(event.currentTarget, () => setRelayTarget(current, host, udpPort))
+								.then(() => ui.hideModal());
 					}
 				}, ['保存转发目标']));
 			}
-			return detail('UDP 转发目标', E('div', {}, controls));
+			return detail('落地参数', E('div', {}, [
+				E('span', {}, [current + ' · ']),
+				E('button', {
+					type: 'button', class: 'btn cbi-button',
+					click: () => {
+						if (!busy)
+							ui.showModal('编辑共享出站', [
+								...controls,
+								E('button', { type: 'button', class: 'btn cbi-button', click: () => ui.hideModal() }, ['关闭'])
+							]);
+					}
+				}, [writable ? '编辑' : '查看'])
+			]));
 		};
 		const renderStatus = data => {
 			const bindings = data.bindings || [];
@@ -211,28 +225,12 @@ return view.extend({
 				const available = devices.filter(device =>
 					!bindings.some(binding => binding.ip === device.ip || binding.mac === device.mac));
 				if (available.length || drafts.length) {
-					drafts.forEach((draft, index) => {
-						if (editing !== draft) {
-							controls.push(detail(draft.ip + '/32', E('div', {}, [
-								E('span', { class: 'device-egress-draft-outlet', 'data-row': index },
-									[draft.outlet + ' · DNS ' + draft.dns + ' · 待应用 ']),
-								E('button', { type: 'button', class: 'btn cbi-button', click: () => {
-									if (!busy && !editing) {
-										editing = draft;
-										renderIntoBody(data);
-									}
-								} }, ['编辑草稿']),
-								E('button', { type: 'button', class: 'btn cbi-button', click: () => {
-									if (!busy && !editing) {
-										drafts.splice(index, 1);
-										renderIntoBody(data);
-									}
-								} }, ['删除草稿'])
-							])));
+					const openBinding = (original, index) => {
+						if (busy)
 							return;
-						}
+						const draft = original ? { ...original } : { ip: '', outlet: '', dns: '1.1.1.1' };
 						const selector = E('select', {
-							id: 'device-egress-client-' + index, class: 'cbi-input-select',
+							id: 'device-egress-dialog-client', class: 'cbi-input-select',
 							change: event => { draft.ip = event.target.value; }
 						}, [
 							E('option', { value: '' }, ['选择设备']),
@@ -240,8 +238,8 @@ return view.extend({
 						]);
 						selector.value = available.some(device => device.ip === draft.ip) ? draft.ip : '';
 						const outlet = E('select', {
-							id: 'device-egress-outlet-' + index, class: 'cbi-input-select device-egress-outlet',
-							'data-row': index, change: event => { draft.outlet = event.target.value; }
+							id: 'device-egress-dialog-outlet', class: 'cbi-input-select device-egress-outlet',
+							'data-initial': draft.outlet, change: event => { draft.outlet = event.target.value; }
 						});
 						const profile = E('div');
 						const updateProfile = () => {
@@ -268,52 +266,65 @@ return view.extend({
 						});
 						updateProfile();
 						const dns = E('input', {
-							id: 'device-egress-dns-' + index, type: 'text', value: draft.dns,
+							id: 'device-egress-dialog-dns', type: 'text', value: draft.dns,
 							class: 'cbi-input-text', inputmode: 'decimal', maxlength: 15,
 							input: event => { draft.dns = event.target.value; }
 						});
-						controls.push(E('fieldset', {}, [
+						const error = E('p', { class: 'alert-message warning', role: 'alert', hidden: true });
+						const dialog = E('dialog', { 'aria-labelledby': 'device-egress-editor-title' });
+						dom.content(dialog, [
+							E('h3', { id: 'device-egress-editor-title' }, [original ? '编辑规则' : '新增规则']),
 							detail(E('label', { for: selector.id }, ['源 IPv4 CIDR']), selector),
 							detail(E('label', { for: outlet.id }, ['出站']), outlet),
 							profile,
 							detail(E('label', { for: dns.id }, ['隧道内 DNS（IPv4）']), dns),
+							error,
+							E('button', { type: 'button', class: 'btn cbi-button', click: () => dialog.close() }, ['取消']),
 							E('button', {
-								type: 'button', class: 'btn cbi-button',
+								type: 'button', class: 'btn cbi-button cbi-button-positive',
 								click: () => {
 									if (!selector.value || !outlet.value || !dns.value.trim() ||
-										drafts.some(item => item !== draft && item.ip === selector.value)) {
-										ui.addNotification(null, E('p', {}, ['请选择尚未添加的设备、出站，并填写 DNS。']), 'warning');
+										drafts.some(item => item !== original && item.ip === selector.value)) {
+										error.textContent = '请选择尚未添加的设备、出站，并填写 DNS。';
+										error.hidden = false;
 										return;
 									}
-									editing = null;
+									if (original)
+										drafts[index] = draft;
+									else
+										drafts.push(draft);
+									dialog.close();
 									renderIntoBody(data);
 								}
-							}, ['完成编辑']),
-							E('button', {
-								type: 'button', class: 'btn cbi-button',
-								click: () => {
-									drafts.splice(index, 1);
-									editing = null;
-									renderIntoBody(data);
-								}
-							}, ['丢弃这行'])
-						]));
+							}, ['保存草稿'])
+						]);
+						dialog.addEventListener('close', () => dialog.remove());
+						body.append(dialog);
+						syncNodeChoices();
+						dialog.showModal();
+					};
+					drafts.forEach((draft, index) => {
+						controls.push(detail(draft.ip + '/32', E('div', {}, [
+							E('span', {}, [draft.outlet + ' · DNS ' + draft.dns + ' · 待应用 ']),
+							E('button', { type: 'button', class: 'btn cbi-button',
+								click: () => openBinding(draft, index) }, ['编辑草稿']),
+							E('button', { type: 'button', class: 'btn cbi-button', click: () => {
+								if (busy)
+									return;
+								drafts.splice(index, 1);
+								renderIntoBody(data);
+							} }, ['删除草稿'])
+						])));
 					});
 					controls.push(E('button', {
 						type: 'button', class: 'btn cbi-button',
-						disabled: !!editing || drafts.length >= available.length || null,
-						click: () => {
-							if (!busy) {
-								editing = { ip: '', outlet: '', dns: '1.1.1.1' };
-								drafts.push(editing);
-								renderIntoBody(data);
-							}
-						}
+						disabled: drafts.length >= available.length || null,
+						click: () => openBinding(null, -1)
 					}, ['新增规则']));
 					controls.push(E('button', {
 						type: 'button',
 						class: 'btn cbi-button cbi-button-positive',
-						disabled: data.offload || !!editing || !drafts.length || !available.length || null,
+						disabled: data.offload || !drafts.length || !available.length || null,
 						click: event => {
 							const entries = drafts.map(draft => ({
 								draft, device: available.find(device => device.ip === draft.ip)
