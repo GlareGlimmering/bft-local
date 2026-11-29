@@ -171,27 +171,6 @@ return view.extend({
 				throw new Error(error.message + (failed ? ' 共享出站未能完整恢复，请检查。' : ''));
 			}
 		};
-		const renderRelay = (relay, writable, outlet) => detail('落地参数', E('div', {}, [
-			E('span', {}, [relay.address + ':' + relay.port + ' · ']),
-			E('button', { type: 'button', class: 'btn cbi-button', click: () => {
-				if (busy)
-					return;
-				const draft = {};
-				ui.showModal('共享出站', [
-					E('div', { class: 'bft-fields' }, profileFields(draft, outlet, relay, writable)),
-					E('p', { class: 'bft-hint' }, ['变更影响使用此出站的设备，落地地址须与中转配置一致。']),
-					E('div', { class: 'bft-actions' }, [
-						E('button', { type: 'button', class: 'btn cbi-button', click: () => ui.hideModal() }, ['取消']),
-						...(writable ? [E('button', { type: 'button', class: 'btn cbi-button cbi-button-positive',
-							click: event => run(event.currentTarget, async () => {
-								await saveProfile(draft, outlet, relay);
-								ui.hideModal();
-							})
-						}, ['保存'])] : [])
-					])
-				]);
-			} }, [writable ? '编辑' : '查看'])
-		]));
 		const renderStatus = data => {
 			const bindings = data.bindings || [];
 			const outlets = data.outlets || [];
@@ -199,7 +178,6 @@ return view.extend({
 			relayListen = data.relay?.listen;
 			const devices = data.devices || [];
 			const writable = L.hasViewPermission();
-			const homeproxy = { running: '运行中', stopped: '已停止', absent: '未安装' }[data.homeproxy] || '未知';
 			const available = devices.filter(device =>
 				!bindings.some(binding => binding.ip === device.ip || binding.mac === device.mac));
 			const bindingName = name => {
@@ -378,14 +356,6 @@ return view.extend({
 			}
 			return [
 				E('div', { class: 'cbi-section' }, [
-					E('h3', {}, ['出口状态']),
-					detail('HomeProxy', homeproxy + ' · singtun0 ' + (data.homeproxy_tun ? '已启动' : '未启动')),
-					detail('共享出站中转', activeNode()?.label || '现有独立转发配置'),
-					...(data.relay ? [renderRelay(data.relay, writable,
-						outlets.find(item => Number(item.relay_listen) === data.relay.listen))] : []),
-					E('button', { type: 'button', class: 'btn cbi-button', click: event => run(event.currentTarget, () => null) }, ['刷新'])
-				]),
-				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['本机 WireGuard 公钥']),
 					...outlets.map(item => renderKeys(item, writable))
 				]),
@@ -393,7 +363,9 @@ return view.extend({
 					E('h3', {}, ['局域网设备']),
 					...(devices.length ? devices.map(device => detail(device.ip, deviceLabel(device) +
 						(bindings.some(binding => binding.ip === device.ip && binding.mac === device.mac) ? ' · 已绑定' : '')))
-						: [E('p', {}, ['暂无已发现的局域网设备。'])])
+						: [E('p', {}, ['暂无已发现的局域网设备。'])]),
+					E('button', { type: 'button', class: 'btn cbi-button',
+						click: event => run(event.currentTarget, () => null) }, ['刷新设备'])
 				]),
 				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['设备绑定']),
@@ -410,7 +382,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v18.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v19.css') }),
 			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},

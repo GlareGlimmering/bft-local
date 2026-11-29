@@ -37,9 +37,6 @@
 	text-align: start;
 	vertical-align: middle;
 }
-.bft-node-table thead, .bft-node-table .bft-node-group {
-	background: var(--background-color-low, color-mix(in srgb, CanvasText 6%, Canvas));
-}
 .bft-node-table .bft-node-group, .bft-node-name { overflow-wrap: anywhere; }
 .bft-node-name { font-weight: 500; }
 .bft-node-table .bft-node-status { width: 7rem; }
