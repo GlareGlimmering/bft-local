@@ -1,5 +1,8 @@
 # BFT Local
 
+![BFT Local](docs/bft.svg)
+
+
 BFT Local is the ImmortalWrt component of the Better Fingerprint Transmission research testbed. It binds selected local devices to existing WireGuard experiment interfaces and displays peer, handshake, and forwarding state. Use controlled captures to compare experiment paths with a direct baseline.
 
 ## Install on ImmortalWrt with opkg

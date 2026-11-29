@@ -140,59 +140,77 @@ return view.extend({
 				}, ['随机生成本机公钥']));
 			return detail(outlet.interface, E('div', {}, rows));
 		};
-		const renderRelay = (relay, writable, outlet) => {
-			const current = relay.address + ':' + relay.port;
-			const address = E('input', {
-				type: 'text', class: 'cbi-input-text', inputmode: 'decimal', maxlength: 15,
-				value: relay.address, readonly: !writable || null
-			});
-			const port = E('input', {
-				type: 'number', class: 'cbi-input-text', min: 1, max: 65535,
-				value: relay.port, readonly: !writable || null
-			});
-			const controls = [
-				E('p', {}, ['本机监听 127.0.0.1:' + relay.listen + ' · ' + (relay.running ? '运行中' : '未监听')]),
-				E('label', {}, ['落地 IPv4 ', address]),
-				E('label', {}, ['落地 UDP 端口 ', port])
+		const profileFields = (draft, outlet, relay, writable) => {
+			const managed = relay && Number(outlet?.relay_listen) === relay.listen;
+			const input = (label, field, initial, enabled, attributes) => E('label', { class: 'bft-field' }, [
+				E('span', {}, [label]),
+				E('input', {
+					class: 'cbi-input-text', value: draft[field] ?? initial ?? '',
+					readonly: !(writable && enabled) || null, ...attributes,
+					input: event => { draft[field] = event.target.value.trim(); }
+				})
+			]);
+			return [
+				input('落地公钥', 'peer', outlet?.peer_key, outlet?.peer_editable, { maxlength: 44, spellcheck: 'false' }),
+				input('落地 IPv4', 'host', managed ? relay.address : '', managed, { maxlength: 15 }),
+				input('落地 UDP 端口', 'port', managed ? relay.port : '', managed, { type: 'number', min: 1, max: 65535 }),
+				...(managed ? [] : [E('small', { class: 'bft-hint' }, [outlet ?
+					'这个出站没有关联可管理的本机 UDP 转发。' : '选择出站后载入落地配置。'])])
 			];
-			if (writable && outlet?.peer_editable) {
-				const key = E('input', { type: 'text', class: 'cbi-input-text', size: 44,
-					value: outlet.peer_key, maxlength: 44, spellcheck: 'false' });
-				controls.push(E('label', {}, ['落地公钥 ', key]));
-				controls.push(E('button', { type: 'button', class: 'btn cbi-button', click: event => {
-					if (window.confirm('替换落地公钥？使用此出口的设备将在重新握手前断流。'))
-						run(event.currentTarget, () => setPeerKey(outlet.interface, outlet.peer_key, key.value.trim()))
-							.then(() => ui.hideModal());
-				} }, ['更新落地公钥']));
-			}
-			if (writable) {
-				controls.push(E('p', {}, ['这里的目标须与中转面板的 UDP 出站一致。保存时会重启运行中的本机 UDP 转发。']));
-				controls.push(E('button', {
-					type: 'button', class: 'btn cbi-button',
-					click: event => {
-						const host = address.value.trim();
-						const udpPort = port.value;
-						if (host + ':' + udpPort !== current &&
-							window.confirm('将本机 UDP 转发目标改为 ' + host + ':' + udpPort + '？'))
-							run(event.currentTarget, () => setRelayTarget(current, host, udpPort))
-								.then(() => ui.hideModal());
-					}
-				}, ['保存转发目标']));
-			}
-			return detail('落地参数', E('div', {}, [
-				E('span', {}, [current + ' · ']),
-				E('button', {
-					type: 'button', class: 'btn cbi-button',
-					click: () => {
-						if (!busy)
-							ui.showModal('编辑共享出站', [
-								...controls,
-								E('button', { type: 'button', class: 'btn cbi-button', click: () => ui.hideModal() }, ['关闭'])
-							]);
-					}
-				}, [writable ? '编辑' : '查看'])
-			]));
 		};
+		const saveProfile = async (draft, outlet, relay, next = async () => {}) => {
+			const undo = [];
+			const checked = async (operation, restore) => {
+				const result = await operation();
+				if (result.result !== 'ok')
+					throw new Error(result.message);
+				undo.unshift(restore);
+			};
+			try {
+				if (relay && Number(outlet?.relay_listen) === relay.listen) {
+					const previous = relay.address + ':' + relay.port;
+					const host = draft.host ?? relay.address;
+					const port = String(draft.port ?? relay.port);
+					const target = host + ':' + port;
+					if (target !== previous)
+						await checked(() => setRelayTarget(previous, host, port),
+							() => setRelayTarget(target, relay.address, String(relay.port)));
+				}
+				if (outlet?.peer_editable && draft.peer !== undefined && draft.peer !== outlet.peer_key)
+					await checked(() => setPeerKey(outlet.interface, outlet.peer_key, draft.peer),
+						() => setPeerKey(outlet.interface, draft.peer, outlet.peer_key));
+				await next();
+			}
+			catch (error) {
+				let failed = false;
+				for (const restore of undo) {
+					try { failed = (await restore()).result !== 'ok' || failed; }
+					catch (_) { failed = true; }
+				}
+				throw new Error(error.message + (failed ? ' 共享出站未能完整恢复，请检查。' : ''));
+			}
+		};
+		const renderRelay = (relay, writable, outlet) => detail('落地参数', E('div', {}, [
+			E('span', {}, [relay.address + ':' + relay.port + ' · ']),
+			E('button', { type: 'button', class: 'btn cbi-button', click: () => {
+				if (busy)
+					return;
+				const draft = {};
+				ui.showModal('共享出站', [
+					E('div', { class: 'bft-fields' }, profileFields(draft, outlet, relay, writable)),
+					E('p', { class: 'bft-hint' }, ['变更影响使用此出站的设备，落地地址须与中转配置一致。']),
+					E('div', { class: 'bft-actions' }, [
+						E('button', { type: 'button', class: 'btn cbi-button', click: () => ui.hideModal() }, ['取消']),
+						...(writable ? [E('button', { type: 'button', class: 'btn cbi-button cbi-button-positive',
+							click: event => run(event.currentTarget, async () => {
+								await saveProfile(draft, outlet, relay);
+								ui.hideModal();
+							})
+						}, ['保存'])] : [])
+					])
+				]);
+			} }, [writable ? '编辑' : '查看'])
+		]));
 		const renderStatus = data => {
 			const bindings = data.bindings || [];
 			const outlets = data.outlets || [];
@@ -228,7 +246,7 @@ return view.extend({
 					const openBinding = (original, index) => {
 						if (busy)
 							return;
-						const draft = original ? { ...original } : { ip: '', outlet: '', dns: '1.1.1.1' };
+						const draft = original ? { ...original } : { ip: '', outlet: outlets.length === 1 ? outlets[0].interface : '', dns: '1.1.1.1' };
 						const selector = E('select', {
 							id: 'device-egress-dialog-client', class: 'cbi-input-select',
 							change: event => { draft.ip = event.target.value; }
@@ -241,22 +259,10 @@ return view.extend({
 							id: 'device-egress-dialog-outlet', class: 'cbi-input-select device-egress-outlet',
 							'data-initial': draft.outlet, change: event => { draft.outlet = event.target.value; }
 						});
-						const profile = E('div');
+						const profile = E('div', { class: 'bft-fields' });
 						const updateProfile = () => {
 							const selected = outlets.find(item => item.interface === draft.outlet);
-							const relay = data.relay;
-							const fields = [];
-							const input = (name, initial, attr) => E('input', {
-								type: 'text', class: 'cbi-input-text', value: draft[name] ?? initial, ...attr,
-								input: event => { draft[name] = event.target.value.trim(); }
-							});
-							if (selected?.peer_editable)
-								fields.push(detail('落地公钥', input('peer', selected.peer_key, { maxlength: 44 })));
-							if (relay && Number(selected?.relay_listen) === relay.listen) {
-								fields.push(detail('落地 IPv4', input('host', relay.address, { maxlength: 15 })));
-								fields.push(detail('落地 UDP 端口', input('port', relay.port, { maxlength: 5 })));
-							}
-							dom.content(profile, fields);
+							dom.content(profile, profileFields(draft, selected, data.relay, true));
 						};
 						outlet.addEventListener('change', () => {
 							delete draft.peer;
@@ -271,14 +277,18 @@ return view.extend({
 							input: event => { draft.dns = event.target.value; }
 						});
 						const error = E('p', { class: 'alert-message warning', role: 'alert', hidden: true });
-						const dialog = E('dialog', { 'aria-labelledby': 'device-egress-editor-title' });
+						const dialog = E('dialog', { class: 'bft-editor', 'aria-labelledby': 'device-egress-editor-title' });
 						dom.content(dialog, [
 							E('h3', { id: 'device-egress-editor-title' }, [original ? '编辑规则' : '新增规则']),
-							detail(E('label', { for: selector.id }, ['源 IPv4 CIDR']), selector),
-							detail(E('label', { for: outlet.id }, ['出站']), outlet),
+							E('div', { class: 'bft-fields' }, [
+								E('label', { class: 'bft-field' }, [E('span', {}, ['设备']), selector]),
+								E('label', { class: 'bft-field' }, [E('span', {}, ['出站']), outlet]),
+								E('label', { class: 'bft-field' }, [E('span', {}, ['隧道内 DNS']), dns])
+							]),
+							E('h4', {}, ['落地参数']),
 							profile,
-							detail(E('label', { for: dns.id }, ['隧道内 DNS（IPv4）']), dns),
 							error,
+							E('div', { class: 'bft-actions' }, [
 							E('button', { type: 'button', class: 'btn cbi-button', click: () => dialog.close() }, ['取消']),
 							E('button', {
 								type: 'button', class: 'btn cbi-button cbi-button-positive',
@@ -297,6 +307,7 @@ return view.extend({
 									renderIntoBody(data);
 								}
 							}, ['保存草稿'])
+							])
 						]);
 						dialog.addEventListener('close', () => dialog.remove());
 						body.append(dialog);
@@ -349,42 +360,14 @@ return view.extend({
 								for (const { draft, device } of entries) {
 									try {
 										const selected = outlets.find(item => item.interface === draft.outlet);
-										const relay = data.relay;
-										const current = relay && relay.address + ':' + relay.port;
-										const host = draft.host ?? relay?.address;
-										const port = String(draft.port ?? relay?.port);
-										let targetChanged = false;
-										let peerChanged = false;
-										try {
-											if (current && Number(selected.relay_listen) === relay.listen && host + ':' + port !== current) {
-												const target = await setRelayTarget(current, host, port);
-												if (target.result !== 'ok') throw new Error(target.message);
-												targetChanged = true;
-											}
-											if (draft.peer !== undefined && draft.peer !== selected.peer_key) {
-												const peer = await setPeerKey(selected.interface, selected.peer_key, draft.peer);
-												if (peer.result !== 'ok') throw new Error(peer.message);
-												peerChanged = true;
-											}
+										await saveProfile(draft, selected, data.relay, async () => {
 											const result = await bindDevice(device.ip, device.mac, draft.dns.trim(), draft.outlet);
-										if (result.result !== 'ok' && result.result !== 'pending') throw new Error(result.message);
-											if (result.result === 'ok' || result.result === 'pending')
-												drafts = drafts.filter(item => item !== draft);
-										if (result.result !== 'ok')
-											ui.addNotification(null, E('p', {}, [device.ip + ' · ' +
-												(result.message || '操作失败。')]), result.result === 'pending' ? 'warning' : 'error');
-										}
-										catch (error) {
-											const restorations = [];
-											if (peerChanged) restorations.push(() => setPeerKey(selected.interface, draft.peer, selected.peer_key));
-											if (targetChanged) restorations.push(() => setRelayTarget(host + ':' + port, relay.address, String(relay.port)));
-											let failed = false;
-											for (const restore of restorations) {
-												try { failed = (await restore()).result !== 'ok' || failed; }
-												catch (_) { failed = true; }
-											}
-											throw new Error(error.message + (failed ? ' 共享出站未能完整恢复，请检查。' : ''));
-										}
+											if (result.result !== 'ok' && result.result !== 'pending')
+												throw new Error(result.message);
+											drafts = drafts.filter(item => item !== draft);
+											if (result.result === 'pending')
+												ui.addNotification(null, E('p', {}, [device.ip + ' · ' + result.message]), 'warning');
+										});
 									}
 									catch (error) {
 										ui.addNotification(null, E('p', {}, [device.ip + ' · ' + error.message]), 'error');
@@ -431,10 +414,17 @@ return view.extend({
 		};
 		renderIntoBody(state);
 		poll.add(this.updateHomeProxy, 5);
-		return E('div', { class: 'cbi-map' }, [E('h2', {}, ['设备出口']),
+		const asset = name => L.resource('view/device-egress/' + name);
+		const favicon = E('link', { rel: 'icon', type: 'image/svg+xml', href: asset('favicon.svg') });
+		document.head.append(favicon);
+		this.removeFavicon = () => favicon.remove();
+		return E('div', { class: 'cbi-map' }, [
+			E('link', { rel: 'stylesheet', href: asset('editor-v12.css') }),
+			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},
 
+	unload: function() { this.removeFavicon?.(); },
 	handleSave: null,
 	handleSaveApply: null,
 	handleReset: null
