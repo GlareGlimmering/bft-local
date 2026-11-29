@@ -266,23 +266,39 @@ return view.extend({
 					])
 				]), optionsForm()
 			]) : null;
-			const nodesPane = E('section', { class: 'cbi-section', role: 'tabpanel', id: 'bft-tab-nodes' }, [
-					E('h3', {}, ['订阅节点']),
-					...(groups.some(source => source.nodes.length) ? groups.filter(source => source.nodes.length).map(source =>
-						E('div', { class: 'bft-subscription-row' }, [
-							E('strong', {}, [source.name]),
-							...source.nodes.map((node, index) => E('div', { class: 'bft-subscription-node' }, [
-								E('span', {}, [node.label]),
-								...(canSwitch && node.active ? [E('span', {}, ['使用中'])] : []),
-								...(settings ? [button('编辑', () => editNode(source, index), 'edit', !!draft)] : []),
-								...(settings && canSwitch && !node.active ? [
+			const nodeGroups = groups.filter(source => source.nodes.length);
+			const renderNodeGroup = source => E('tbody', {}, [
+				E('tr', {}, [E('th', { scope: 'rowgroup', colspan: settings ? 3 : 2, class: 'bft-node-group' }, [source.name])]),
+				...source.nodes.map((node, index) => {
+					const active = !!(canSwitch && node.active);
+					return E('tr', {}, [
+						E('th', { scope: 'row', class: 'bft-node-name' }, [node.label]),
+						E('td', { class: 'bft-node-status' }, [
+							E('span', { class: active ? 'bft-node-active' : null }, [active ? '使用中' : '未选用'])
+						]),
+						...(settings ? [E('td', { class: 'bft-node-actions' }, [
+							E('div', {}, [
+								button('编辑', () => editNode(source, index), 'edit', !!draft),
+								...(canSwitch && !active ? [
 									button('用于当前出站', () => chooseNode(source, index), null, !!draft)
 								] : [])
-							]))
-						])
-					) : [E('p', {}, ['暂无订阅节点。保存链接后，点击「更新」拉取。'])]),
-					...(!canSwitch && groups.some(source => source.nodes.length) ?
-						[E('p', {}, ['配置独立 UDP 转发和 WireGuard 出口后，即可选用订阅节点。'])] : [])
+							])
+						])] : [])
+					]);
+				})
+			]);
+			const nodesPane = E('section', { class: 'cbi-section', role: 'tabpanel', id: 'bft-tab-nodes' }, [
+				E('h3', {}, ['订阅节点']),
+				...(nodeGroups.length ? [E('table', { class: 'bft-node-table', 'aria-label': '订阅节点' }, [
+					E('thead', {}, [E('tr', {}, [
+						E('th', { scope: 'col' }, ['节点名称']),
+						E('th', { scope: 'col', class: 'bft-node-status' }, ['状态']),
+						...(settings ? [E('th', { scope: 'col', class: 'bft-node-actions' }, ['操作'])] : [])
+					])]),
+					...nodeGroups.map(renderNodeGroup)
+				])] : [E('p', {}, ['暂无订阅节点。保存链接后，点击「更新」拉取。'])]),
+				...(!canSwitch && nodeGroups.length ?
+					[E('p', { class: 'bft-hint' }, ['配置独立 UDP 转发和 WireGuard 出口后，即可选用订阅节点。'])] : [])
 			]);
 			if (!settingsPane) {
 				dom.content(body, nodesPane);
@@ -322,7 +338,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v16.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v17.css') }),
 			E('h2', { class: 'bft-brand' }, [
 				E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 订阅管理'
 			]), body

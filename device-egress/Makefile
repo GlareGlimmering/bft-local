@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=device-egress
-PKG_RELEASE:=9
+PKG_RELEASE:=10
 PKG_VERSION:=0.1.0
 
 include $(INCLUDE_DIR)/package.mk

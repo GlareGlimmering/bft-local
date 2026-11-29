@@ -1,6 +1,6 @@
 # LuCI 设备出口
 
-先安装 `device-egress 0.1.0-9` 或更高版本，再安装 `luci-app-device-egress`。在 LuCI 打开 **服务 → 设备出口**。
+先安装 `device-egress 0.1.0-10` 或更高版本，再安装 `luci-app-device-egress`。在 LuCI 打开 **服务 → 设备出口**。
 
 页面列出 `br-lan` 上有效的 IPv4 DHCP 租约和路由器已发现的 ARP 邻居。同一 IPv4 地址优先显示 DHCP 租约。为设备保留固定 IPv4 地址，关闭软件和硬件流量分载，准备 `wg_egress` 或其他专用出口，再选择设备、出口和隧道内可用的 DNS。页面显示各绑定的路由与防回退状态，以及各出口的最近握手。
 

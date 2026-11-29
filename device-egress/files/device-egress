@@ -31,7 +31,6 @@ case "${1:-status}" in
                 { echo "Disable $option first" >&2; exit 1; }
         done
         interfaces=$(uci -q get homeproxy.control.listen_interfaces || :)
-        [ -n "$interfaces" ] || { echo 'Select ordinary LAN interfaces in HomeProxy first' >&2; exit 1; }
         for iface in $interfaces; do
             [ "$iface" != br-wg ] || { echo 'Remove br-wg from HomeProxy listen_interfaces' >&2; exit 1; }
         done

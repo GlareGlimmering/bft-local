@@ -25,13 +25,28 @@
 	border-top: 1px solid var(--border-color-medium, ButtonBorder);
 }
 .bft-subscription-url { margin-block: .4rem; overflow-wrap: anywhere; }
-.bft-subscription-controls, .bft-subscription-node {
+.bft-subscription-controls {
 	display: flex;
 	align-items: center;
 	flex-wrap: wrap;
 	gap: .45rem .8rem;
 }
-.bft-subscription-node { padding-top: .55rem; }
+.bft-node-table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.bft-node-table th, .bft-node-table td {
+	padding: .65rem .75rem;
+	border-bottom: 1px solid var(--border-color-medium, ButtonBorder);
+	text-align: start;
+	vertical-align: middle;
+}
+.bft-node-table thead, .bft-node-table .bft-node-group {
+	background: var(--background-color-low, color-mix(in srgb, CanvasText 6%, Canvas));
+}
+.bft-node-table .bft-node-group, .bft-node-name { overflow-wrap: anywhere; }
+.bft-node-name { font-weight: 500; }
+.bft-node-table .bft-node-status { width: 7rem; }
+.bft-node-active { font-weight: 700; }
+.bft-node-table .bft-node-actions { width: 14rem; text-align: end; }
+.bft-node-actions > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: .4rem; }
 .bft-update-options { display: grid; gap: .7rem; max-width: 36rem; justify-items: start; }
 .bft-update-options .bft-field { width: 100%; }
 .bft-subscription-edit {
@@ -43,5 +58,8 @@
 .bft-subscription-edit .bft-actions { grid-column: 1 / -1; margin-top: 0; }
 @media (max-width: 44rem) {
 	.bft-subscription-edit { grid-template-columns: minmax(0, 1fr); }
+	.bft-node-table th, .bft-node-table td { padding: .5rem .4rem; }
+	.bft-node-table .bft-node-status { width: 3.5rem; }
+	.bft-node-table .bft-node-actions { width: 7.5rem; }
 }
 @media (max-width: 35rem) { .bft-fields { grid-template-columns: 1fr; } }
