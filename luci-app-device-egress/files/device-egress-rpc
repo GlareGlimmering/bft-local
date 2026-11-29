@@ -293,8 +293,12 @@ report_status() {
         persistent=0
         [ "$(uci -q get "network.$iface.proto")" != wireguard ] || persistent=1
         public_key=$(wg show "$iface" public-key 2>/dev/null)
-        if ! key_format "$public_key" && [ "$persistent" = 1 ]; then
-            public_key=$(uci -q get "network.$iface.private_key" | wg pubkey 2>/dev/null)
+        if ! key_format "$public_key"; then
+            if [ "$persistent" = 1 ]; then
+                public_key=$(uci -q get "network.$iface.private_key" | wg pubkey 2>/dev/null)
+            elif [ "$iface" = wg_egress ] && [ -r "${relay_config%/*}/private.key" ]; then
+                public_key=$(wg pubkey 2>/dev/null < "${relay_config%/*}/private.key")
+            fi
         fi
         if key_format "$public_key"; then
             json_add_string public_key "$public_key"

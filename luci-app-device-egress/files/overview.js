@@ -145,22 +145,30 @@ return view.extend({
 				}, ['随机生成本机公钥']));
 			return detail(outlet.interface, E('div', {}, rows));
 		};
-		const profileFields = (draft, outlet, relay, writable) => {
+		const profileFields = (draft, outlet, relay, writable, existing) => {
 			const managed = relay && Number(outlet?.relay_listen) === relay.listen;
 			const input = (label, field, initial, enabled, attributes) => E('label', { class: 'bft-field' }, [
 				E('span', {}, [label]),
 				E('input', {
-					class: 'cbi-input-text', value: draft[field] ?? initial ?? '',
+					class: 'cbi-input-text', value: draft[field] ?? (existing ? initial : '') ?? '',
+					autocomplete: 'off',
 					readonly: !(writable && enabled) || null, ...attributes,
-					input: event => { draft[field] = event.target.value.trim(); }
+					input: event => {
+						const value = event.target.value.trim();
+						if (value || existing)
+							draft[field] = value;
+						else
+							delete draft[field];
+					}
 				})
 			]);
 			return [
 				input('BFT Exit 公钥', 'peer', outlet?.peer_key, outlet?.peer_editable, { maxlength: 44, spellcheck: 'false' }),
 				input('BFT Exit IPv4', 'host', managed ? relay.address : '', managed, { maxlength: 15 }),
 				input('BFT Exit UDP 端口', 'port', managed ? relay.port : '', managed, { type: 'number', min: 1, max: 65535 }),
-				...(managed ? [] : [E('small', { class: 'bft-hint' }, [outlet ?
-					'这个出站没有关联可管理的本机 UDP 转发。' : '选择出站后载入 BFT Exit 配置。'])])
+				...(existing && managed ? [] : [E('small', { class: 'bft-hint' }, [!outlet ? '请先选择出站。' :
+					!managed ? '这个出站没有关联可管理的本机 UDP 转发。' :
+					'留空沿用所选出站当前的 BFT Exit 配置。'])])
 			];
 		};
 		const saveProfile = async (draft, outlet, relay, next = async () => {}) => {
@@ -214,7 +222,7 @@ return view.extend({
 					return;
 				const candidates = binding ? [{ ...binding, source: 'binding' }, ...available] : available;
 				const draft = original ? { ...original } : {
-					ip: binding?.ip || '', outlet: binding?.interface || (outlets.length === 1 ? outlets[0].interface : ''),
+					ip: binding?.ip || '', outlet: binding?.interface || '',
 					dns: binding?.dns || '1.1.1.1'
 				};
 				const selector = E('select', { class: 'cbi-input-select' }, [
@@ -228,7 +236,7 @@ return view.extend({
 				outlet.value = draft.outlet;
 				const profile = E('div', { class: 'bft-fields' });
 				const selectedOutlet = () => outlets.find(item => item.interface === draft.outlet);
-				const updateProfile = () => dom.content(profile, profileFields(draft, selectedOutlet(), data.relay, true));
+				const updateProfile = () => dom.content(profile, profileFields(draft, selectedOutlet(), data.relay, true, !!binding));
 				outlet.addEventListener('change', () => {
 					draft.outlet = outlet.value;
 					delete draft.peer;
@@ -406,7 +414,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v21.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v22.css') }),
 			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},
