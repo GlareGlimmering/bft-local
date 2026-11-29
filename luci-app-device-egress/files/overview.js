@@ -32,6 +32,13 @@ const setRelayTarget = rpc.declare({
 	reject: true
 });
 
+const rotateLocalKey = rpc.declare({
+	object: 'luci.device-egress',
+	method: 'rotateLocalKey',
+	params: ['outlet', 'current'],
+	reject: true
+});
+
 function detail(label, value) {
 	return E('div', { class: 'cbi-value' }, [
 		E('span', { class: 'cbi-value-title' }, [label]),
@@ -117,42 +124,23 @@ return view.extend({
 			}
 		};
 		const renderKeys = (outlet, writable) => {
-			const input = (key, locked) => E('input', {
-				type: 'text', class: 'cbi-input-text', size: 44, maxlength: 44,
-				value: key || '', readonly: locked || null, spellcheck: 'false',
-				autocomplete: 'off', autocapitalize: 'off'
-			});
-			const editable = writable && outlet.peer_editable;
-			const peerKey = input(outlet.peer_key, !editable);
 			const rows = [
 				E('p', {}, [(outlet.up ? '接口已启动' : '接口未启动') + ' · 最近握手 ' +
 					(outlet.handshake ? new Date(outlet.handshake * 1000).toLocaleString() : '无记录')]),
-				E('label', {}, ['本机公钥 ', input(outlet.public_key, true)]),
-				E('label', {}, ['落地公钥 ', peerKey])
+				E('input', { type: 'text', class: 'cbi-input-text', size: 44,
+					value: outlet.public_key || '', readonly: true, spellcheck: 'false' })
 			];
-			if (editable) {
-				rows.push(E('p', {}, [outlet.persistent ? '保存到网络配置并立即应用。' :
-					'这是手动创建的接口。更改立即生效，重建接口时需使用新的落地公钥。']));
+			if (writable && outlet.public_key)
 				rows.push(E('button', {
 					type: 'button', class: 'btn cbi-button',
 					click: event => {
-						const key = peerKey.value.trim();
-						if (!/^[A-Za-z0-9+/]{42}[AEIMQUYcgkosw048]=$/.test(key)) {
-							ui.addNotification(null, E('p', {}, ['请输入有效的 WireGuard 公钥。']), 'warning');
-							return;
-						}
-						if (key !== outlet.peer_key && window.confirm('替换 ' + outlet.interface +
-							' 的落地公钥？已绑定设备将在重新握手前断流。'))
-							run(event.currentTarget, () => setPeerKey(outlet.interface, outlet.peer_key, key));
+						if (window.confirm('立即生成并切换本机密钥？该出口上的所有设备会断网，直到落地更新本机公钥。'))
+							run(event.currentTarget, () => rotateLocalKey(outlet.interface, outlet.public_key));
 					}
-				}, ['绑定落地公钥']));
-			}
-			else if (writable) {
-				rows.push(E('p', {}, ['启动已配置本机 UDP 转发的单对端接口后，可在此更新落地公钥。']));
-			}
+				}, ['随机生成本机公钥']));
 			return detail(outlet.interface, E('div', {}, rows));
 		};
-		const renderRelay = (relay, writable) => {
+		const renderRelay = (relay, writable, outlet) => {
 			const current = relay.address + ':' + relay.port;
 			const address = E('input', {
 				type: 'text', class: 'cbi-input-text', inputmode: 'decimal', maxlength: 15,
@@ -167,6 +155,15 @@ return view.extend({
 				E('label', {}, ['落地 IPv4 ', address]),
 				E('label', {}, ['落地 UDP 端口 ', port])
 			];
+			if (writable && outlet?.peer_editable) {
+				const key = E('input', { type: 'text', class: 'cbi-input-text', size: 44,
+					value: outlet.peer_key, maxlength: 44, spellcheck: 'false' });
+				controls.push(E('label', {}, ['落地公钥 ', key]));
+				controls.push(E('button', { type: 'button', class: 'btn cbi-button', click: event => {
+					if (window.confirm('替换落地公钥？使用此出口的设备将在重新握手前断流。'))
+						run(event.currentTarget, () => setPeerKey(outlet.interface, outlet.peer_key, key.value.trim()));
+				} }, ['更新落地公钥']));
+			}
 			if (writable) {
 				controls.push(E('p', {}, ['这里的目标须与中转面板的 UDP 出站一致。保存时会重启运行中的本机 UDP 转发。']));
 				controls.push(E('button', {
@@ -246,6 +243,30 @@ return view.extend({
 							id: 'device-egress-outlet-' + index, class: 'cbi-input-select device-egress-outlet',
 							'data-row': index, change: event => { draft.outlet = event.target.value; }
 						});
+						const profile = E('div');
+						const updateProfile = () => {
+							const selected = outlets.find(item => item.interface === draft.outlet);
+							const relay = data.relay;
+							const fields = [];
+							const input = (name, initial, attr) => E('input', {
+								type: 'text', class: 'cbi-input-text', value: draft[name] ?? initial, ...attr,
+								input: event => { draft[name] = event.target.value.trim(); }
+							});
+							if (selected?.peer_editable)
+								fields.push(detail('落地公钥', input('peer', selected.peer_key, { maxlength: 44 })));
+							if (relay && Number(selected?.relay_listen) === relay.listen) {
+								fields.push(detail('落地 IPv4', input('host', relay.address, { maxlength: 15 })));
+								fields.push(detail('落地 UDP 端口', input('port', relay.port, { maxlength: 5 })));
+							}
+							dom.content(profile, fields);
+						};
+						outlet.addEventListener('change', () => {
+							delete draft.peer;
+							delete draft.host;
+							delete draft.port;
+							updateProfile();
+						});
+						updateProfile();
 						const dns = E('input', {
 							id: 'device-egress-dns-' + index, type: 'text', value: draft.dns,
 							class: 'cbi-input-text', inputmode: 'decimal', maxlength: 15,
@@ -254,6 +275,7 @@ return view.extend({
 						controls.push(E('fieldset', {}, [
 							detail(E('label', { for: selector.id }, ['源 IPv4 CIDR']), selector),
 							detail(E('label', { for: outlet.id }, ['出站']), outlet),
+							profile,
 							detail(E('label', { for: dns.id }, ['隧道内 DNS（IPv4）']), dns),
 							E('button', {
 								type: 'button', class: 'btn cbi-button',
@@ -305,15 +327,53 @@ return view.extend({
 							if (!window.confirm('应用 ' + entries.length + ' 条规则？设备的专用出站不可用时，该设备将断网。'))
 								return;
 
+							const hasEndpointEdit = entries.some(({ draft }) => ['peer', 'host', 'port'].some(field => draft[field] !== undefined));
+							if (hasEndpointEdit && (entries.length !== 1 ||
+								!window.confirm('落地配置属于共享出站，会影响该出口上所有绑定。不同时提交其他规则。继续？'))) {
+								if (entries.length !== 1)
+									ui.addNotification(null, E('p', {}, ['修改共享落地配置时，请单独应用一条规则。']), 'warning');
+								return;
+							}
 							run(event.currentTarget, async () => {
 								for (const { draft, device } of entries) {
 									try {
-										const result = await bindDevice(device.ip, device.mac, draft.dns.trim(), draft.outlet);
-										if (result.result === 'ok' || result.result === 'pending')
-											drafts = drafts.filter(item => item !== draft);
+										const selected = outlets.find(item => item.interface === draft.outlet);
+										const relay = data.relay;
+										const current = relay && relay.address + ':' + relay.port;
+										const host = draft.host ?? relay?.address;
+										const port = String(draft.port ?? relay?.port);
+										let targetChanged = false;
+										let peerChanged = false;
+										try {
+											if (current && Number(selected.relay_listen) === relay.listen && host + ':' + port !== current) {
+												const target = await setRelayTarget(current, host, port);
+												if (target.result !== 'ok') throw new Error(target.message);
+												targetChanged = true;
+											}
+											if (draft.peer !== undefined && draft.peer !== selected.peer_key) {
+												const peer = await setPeerKey(selected.interface, selected.peer_key, draft.peer);
+												if (peer.result !== 'ok') throw new Error(peer.message);
+												peerChanged = true;
+											}
+											const result = await bindDevice(device.ip, device.mac, draft.dns.trim(), draft.outlet);
+										if (result.result !== 'ok' && result.result !== 'pending') throw new Error(result.message);
+											if (result.result === 'ok' || result.result === 'pending')
+												drafts = drafts.filter(item => item !== draft);
 										if (result.result !== 'ok')
 											ui.addNotification(null, E('p', {}, [device.ip + ' · ' +
 												(result.message || '操作失败。')]), result.result === 'pending' ? 'warning' : 'error');
+										}
+										catch (error) {
+											const restorations = [];
+											if (peerChanged) restorations.push(() => setPeerKey(selected.interface, draft.peer, selected.peer_key));
+											if (targetChanged) restorations.push(() => setRelayTarget(host + ':' + port, relay.address, String(relay.port)));
+											let failed = false;
+											for (const restore of restorations) {
+												try { failed = (await restore()).result !== 'ok' || failed; }
+												catch (_) { failed = true; }
+											}
+											throw new Error(error.message + (failed ? ' 共享出站未能完整恢复，请检查。' : ''));
+										}
 									}
 									catch (error) {
 										ui.addNotification(null, E('p', {}, [device.ip + ' · ' + error.message]), 'error');
@@ -338,8 +398,7 @@ return view.extend({
 					E('button', { type: 'button', class: 'btn cbi-button', click: event => run(event.currentTarget, () => null) }, ['刷新'])
 				]),
 				E('div', { class: 'cbi-section' }, [
-					E('h3', {}, ['WireGuard 公钥']),
-					...(data.relay ? [renderRelay(data.relay, writable)] : []),
+					E('h3', {}, ['本机 WireGuard 公钥']),
 					...outlets.map(item => renderKeys(item, writable))
 				]),
 				E('div', { class: 'cbi-section' }, [
@@ -350,6 +409,8 @@ return view.extend({
 				]),
 				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['设备绑定']),
+					...(data.relay ? [renderRelay(data.relay, writable,
+						outlets.find(item => Number(item.relay_listen) === data.relay.listen))] : []),
 					...(bindingRows.length ? bindingRows : [E('p', {}, ['当前没有设备绑定。'])]),
 					E('h3', {}, ['规则编辑']),
 					E('p', {}, ['新增和编辑草稿只修改本页。点击「应用待保存规则」后，路由器才会写入绑定。']),

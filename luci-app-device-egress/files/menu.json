@@ -4,7 +4,7 @@
     "order": 11,
     "action": {
       "type": "view",
-      "path": "device-egress/overview-v9"
+      "path": "device-egress/overview-v10"
     },
     "depends": {
       "acl": ["luci-app-device-egress"]

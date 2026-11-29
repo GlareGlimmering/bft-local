@@ -189,6 +189,66 @@ replace_public_key() (
     fi
 )
 
+rotate_local_key() (
+    json_load "$(cat)" >/dev/null 2>&1 || { result error '请求格式无效'; exit; }
+    json_get_vars outlet current
+    case "$outlet" in
+        wg_egress|wg_egress[2-9]|wg_egress[1-9][0-9]) ;;
+        *) result error '未找到专用 WG 出口'; exit ;;
+    esac
+    "$backend" outlets | cut -d ' ' -f 1 | grep -Fxq "$outlet" ||
+        { result error '未找到专用 WG 出口'; exit; }
+    lock /var/lock/device-egress.lock || { result error '无法锁定设备出口'; exit; }
+    umask 077
+    scratch=$(mktemp -d /tmp/device-egress-rotate.XXXXXX) ||
+        { lock -u /var/lock/device-egress.lock; result error '无法创建临时目录'; exit; }
+    trap 'rm -f "$scratch/old" "$scratch/new"; rmdir "$scratch"; lock -u /var/lock/device-egress.lock' EXIT
+    trap 'exit 1' HUP INT TERM
+    [ "$(wg show "$outlet" public-key)" = "$current" ] && key_format "$current" ||
+        { result error '本机公钥已变更，请刷新'; exit; }
+    wg show "$outlet" private-key > "$scratch/old" && wg genkey > "$scratch/new" ||
+        { result error '无法生成新密钥'; exit; }
+    if ! persist_local_key "$outlet" "$scratch/old" "$scratch/new"; then
+        result error '此接口的私钥来源不可安全更新，请检查持久配置'
+        exit
+    fi
+    if wg set "$outlet" private-key "$scratch/new" 2>/dev/null; then
+        result ok '本机公钥已更新，请同步到落地端'
+        exit
+    fi
+    persist_local_key "$outlet" "$scratch/new" "$scratch/old" &&
+        wg set "$outlet" private-key "$scratch/old" 2>/dev/null &&
+        { result error '更新失败，已恢复原密钥'; exit; }
+    result error '更新失败，无法确认恢复结果'
+)
+
+persist_local_key() {
+    iface=$1
+    before=$(cat "$2")
+    after=$(cat "$3")
+    if [ "$(uci -q get "network.$iface.proto")" = wireguard ]; then
+        [ -z "$(uci changes network)" ] &&
+            [ "$(uci -q get "network.$iface.private_key")" = "$before" ] || return 1
+        if uci -q set "network.$iface.private_key=$after" && uci -q commit network; then
+            return 0
+        fi
+        uci -q revert "network.$iface.private_key"
+        return 1
+    fi
+    file=${relay_config%/*}/private.key
+    [ "$iface" = wg_egress ] && [ ! -L "$file" ] && [ -f "$file" ] &&
+        [ "$(cat "$file")" = "$before" ] || return 1
+    next=$(mktemp "${file}.XXXXXX") || return 1
+    if ! cat "$3" > "$next" || ! mv "$next" "$file"; then
+        rm -f "$next"
+        return 1
+    fi
+    # public.key is a cache of the runtime public key.
+    if [ ! -L "${file%/*}/public.key" ]; then
+        wg pubkey < "$3" > "${file%/*}/public.key" 2>/dev/null || :
+    fi
+}
+
 report_status() {
     json_init
     offload=0
@@ -228,6 +288,8 @@ report_status() {
         persistent=0
         [ "$(uci -q get "network.$iface.proto")" != wireguard ] || persistent=1
         json_add_boolean peer_editable "$peer_editable"
+        endpoint=$(wg show "$iface" endpoints 2>/dev/null | awk -v key="$peer" '$1 == key && $2 ~ /^127\.0\.0\.1:[0-9]+$/ { sub(/^.*:/, "", $2); print $2 }')
+        json_add_string relay_listen "$endpoint"
         json_add_boolean persistent "$persistent"
         handshake=$(wg show "$iface" latest-handshakes 2>/dev/null | awk '$2 > last {last=$2} END {print last+0}')
         json_add_int handshake "$handshake"
@@ -358,12 +420,13 @@ EOF
 }
 
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"homeproxyNodes":{"revision":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"}}' ;;
+    list:) printf '%s\n' '{"status":{},"homeproxyNodes":{"revision":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
     call:homeproxyNodes) report_homeproxy_nodes ;;
     call:bind) apply_binding ;;
     call:setPeerKey) replace_public_key ;;
     call:setRelayTarget) set_relay_target ;;
+    call:rotateLocalKey) rotate_local_key ;;
     call:unbind)
         json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; exit; }
         json_get_var ip ip
