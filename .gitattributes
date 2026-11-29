@@ -3,3 +3,4 @@
 *.uc text eol=lf
 device-egress/files/* text eol=lf
 luci-app-device-egress/files/device-egress-rpc text eol=lf
+luci-app-device-egress/files/subscriptions-init text eol=lf

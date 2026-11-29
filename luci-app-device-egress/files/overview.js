@@ -13,7 +13,7 @@ const readSubscriptions = rpc.declare({
 const bindDevice = rpc.declare({
 	object: 'luci.device-egress',
 	method: 'bind',
-	params: ['ip', 'mac', 'dns', 'outlet'],
+	params: ['ip', 'mac', 'dns', 'outlet', 'current'],
 	reject: true
 });
 const unbindDevice = rpc.declare({ object: 'luci.device-egress', method: 'unbind', params: ['ip'], reject: true });
@@ -207,102 +207,118 @@ return view.extend({
 			const devices = data.devices || [];
 			const writable = L.hasViewPermission();
 			const homeproxy = { running: '运行中', stopped: '已停止', absent: '未安装' }[data.homeproxy] || '未知';
-			const bindingRows = bindings.map(binding => {
-				const status = binding.policy_ready ? '路由就绪' : binding.guard_loaded ? '已阻断，等待专用路由' : '防回退规则缺失';
-				const children = [
-					E('span', {}, [binding.interface + ' · DNS ' + binding.dns + ' · ' + status +
-						' · 阻断 ' + binding.drops + ' 包'])
-				];
-				if (binding.diagnostic)
-					children.push(E('div', {}, [binding.diagnostic]));
-				if (writable) {
-					children.push(E('button', {
-						type: 'button',
-						class: 'btn cbi-button cbi-button-negative',
-						click: event => {
-							if (window.confirm('解除 ' + binding.ip + ' 的绑定后，它将恢复普通路由。继续吗？'))
+			const available = devices.filter(device =>
+				!bindings.some(binding => binding.ip === device.ip || binding.mac === device.mac));
+			const bindingName = name => {
+				const outlet = outlets.find(item => item.interface === name);
+				const node = activeNode();
+				return node && Number(outlet?.relay_listen) === relayListen ? node.label : name;
+			};
+			const openBinding = (original, index, binding) => {
+				if (busy)
+					return;
+				const candidates = binding ? [{ ...binding, source: 'binding' }, ...available] : available;
+				const draft = original ? { ...original } : {
+					ip: binding?.ip || '', outlet: binding?.interface || (outlets.length === 1 ? outlets[0].interface : ''),
+					dns: binding?.dns || '1.1.1.1'
+				};
+				const selector = E('select', { class: 'cbi-input-select' }, [
+					E('option', { value: '' }, ['选择设备']),
+					...candidates.map(device => E('option', { value: device.ip }, [
+						device.ip + ' · ' + deviceLabel(device)
+					]))
+				]);
+				selector.value = draft.ip;
+				const outlet = E('select', { class: 'cbi-input-select device-egress-outlet', 'data-initial': draft.outlet });
+				const profile = E('div', { class: 'bft-fields' });
+				const selectedOutlet = () => outlets.find(item => item.interface === draft.outlet);
+				const updateProfile = () => dom.content(profile, profileFields(draft, selectedOutlet(), data.relay, true));
+				outlet.addEventListener('change', () => {
+					draft.outlet = outlet.value;
+					delete draft.peer;
+					delete draft.host;
+					delete draft.port;
+					updateProfile();
+				});
+				updateProfile();
+				const dns = E('input', { type: 'text', value: draft.dns, class: 'cbi-input-text', maxlength: 15 });
+				const error = E('p', { class: 'alert-message warning', role: 'alert', hidden: true });
+				const dialog = E('dialog', { class: 'bft-editor', 'aria-labelledby': 'device-egress-editor-title' });
+				const save = event => {
+					const device = candidates.find(candidate => candidate.ip === selector.value);
+					draft.ip = selector.value;
+					draft.dns = dns.value.trim();
+					if (!device || !outlet.value || !draft.dns ||
+						(draft.ip !== binding?.ip && drafts.some(item => item !== original && item.ip === draft.ip))) {
+						error.textContent = '请选择可用设备和出站，并填写 DNS。';
+						error.hidden = false;
+						return;
+					}
+					if (binding) {
+						if (['peer', 'host', 'port'].some(field => draft[field] !== undefined) &&
+							!window.confirm('落地参数由使用此出站的设备共享。保存后会更新共享配置，继续吗？'))
+							return;
+						const current = [binding.ip, binding.mac, binding.dns, binding.interface].join(' ');
+						run(event.currentTarget, async () => {
+							let result;
+							await saveProfile(draft, selectedOutlet(), data.relay, async () => {
+								result = await bindDevice(device.ip, device.mac, draft.dns, draft.outlet, current);
+								if (result.result !== 'ok' && result.result !== 'pending')
+									throw new Error(result.message);
+							});
+							dialog.close();
+							return result;
+						});
+						return;
+					}
+					if (original)
+						drafts[index] = draft;
+					else
+						drafts.push(draft);
+					dialog.close();
+					renderIntoBody(data);
+				};
+				dom.content(dialog, [
+					E('h3', { id: 'device-egress-editor-title' }, [original || binding ? '编辑规则' : '新增规则']),
+					E('div', { class: 'bft-fields' }, [
+						E('label', { class: 'bft-field' }, [E('span', {}, ['设备']), selector]),
+						E('label', { class: 'bft-field' }, [E('span', {}, ['出站']), outlet]),
+						E('label', { class: 'bft-field' }, [E('span', {}, ['隧道内 DNS']), dns])
+					]),
+					E('h4', {}, ['落地参数']),
+					profile,
+					error,
+					E('div', { class: 'bft-actions' }, [
+						E('button', { type: 'button', class: 'btn cbi-button', click: () => dialog.close() }, ['取消']),
+						E('button', { type: 'button', class: 'btn cbi-button cbi-button-positive',
+							disabled: binding && data.offload || null, click: save }, [binding ? '保存' : '保存草稿'])
+					])
+				]);
+				dialog.addEventListener('close', () => dialog.remove());
+				body.append(dialog);
+				syncNodeChoices();
+				dialog.showModal();
+			};
+			const bindingTable = E('div', { class: 'table cbi-section-table' }, [
+				E('div', { class: 'tr table-titles' }, ['本地 IP', 'MAC', '出站', ...(writable ? ['操作'] : [])]
+					.map(label => E('div', { class: 'th' }, [label]))),
+				...bindings.map(binding => E('div', { class: 'tr' }, [
+					E('div', { class: 'td', 'data-title': '本地 IP' }, [binding.ip]),
+					E('div', { class: 'td', 'data-title': 'MAC' }, [binding.mac]),
+					E('div', { class: 'td', 'data-title': '出站' }, [bindingName(binding.interface)]),
+					...(writable ? [E('div', { class: 'td cbi-section-actions' }, [
+						E('button', { type: 'button', class: 'btn cbi-button cbi-button-edit',
+							click: () => openBinding(null, -1, binding) }, ['编辑']),
+						E('button', { type: 'button', class: 'btn cbi-button cbi-button-negative', click: event => {
+							if (window.confirm('删除绑定后，' + binding.ip + ' 将恢复普通路由。继续？'))
 								run(event.currentTarget, () => unbindDevice(binding.ip));
-						}
-					}, ['解除绑定']));
-				}
-				return detail(binding.ip + '/32 · ' + binding.mac, E('div', {}, children));
-			});
+						} }, ['删除'])
+					])] : [])
+				]))
+			]);
 			const controls = [];
 			if (writable) {
-				const available = devices.filter(device =>
-					!bindings.some(binding => binding.ip === device.ip || binding.mac === device.mac));
 				if (available.length || drafts.length) {
-					const openBinding = (original, index) => {
-						if (busy)
-							return;
-						const draft = original ? { ...original } : { ip: '', outlet: outlets.length === 1 ? outlets[0].interface : '', dns: '1.1.1.1' };
-						const selector = E('select', {
-							id: 'device-egress-dialog-client', class: 'cbi-input-select',
-							change: event => { draft.ip = event.target.value; }
-						}, [
-							E('option', { value: '' }, ['选择设备']),
-							...available.map(device => E('option', { value: device.ip }, [device.ip + '/32 · ' + deviceLabel(device)]))
-						]);
-						selector.value = available.some(device => device.ip === draft.ip) ? draft.ip : '';
-						const outlet = E('select', {
-							id: 'device-egress-dialog-outlet', class: 'cbi-input-select device-egress-outlet',
-							'data-initial': draft.outlet, change: event => { draft.outlet = event.target.value; }
-						});
-						const profile = E('div', { class: 'bft-fields' });
-						const updateProfile = () => {
-							const selected = outlets.find(item => item.interface === draft.outlet);
-							dom.content(profile, profileFields(draft, selected, data.relay, true));
-						};
-						outlet.addEventListener('change', () => {
-							delete draft.peer;
-							delete draft.host;
-							delete draft.port;
-							updateProfile();
-						});
-						updateProfile();
-						const dns = E('input', {
-							id: 'device-egress-dialog-dns', type: 'text', value: draft.dns,
-							class: 'cbi-input-text', inputmode: 'decimal', maxlength: 15,
-							input: event => { draft.dns = event.target.value; }
-						});
-						const error = E('p', { class: 'alert-message warning', role: 'alert', hidden: true });
-						const dialog = E('dialog', { class: 'bft-editor', 'aria-labelledby': 'device-egress-editor-title' });
-						dom.content(dialog, [
-							E('h3', { id: 'device-egress-editor-title' }, [original ? '编辑规则' : '新增规则']),
-							E('div', { class: 'bft-fields' }, [
-								E('label', { class: 'bft-field' }, [E('span', {}, ['设备']), selector]),
-								E('label', { class: 'bft-field' }, [E('span', {}, ['出站']), outlet]),
-								E('label', { class: 'bft-field' }, [E('span', {}, ['隧道内 DNS']), dns])
-							]),
-							E('h4', {}, ['落地参数']),
-							profile,
-							error,
-							E('div', { class: 'bft-actions' }, [
-							E('button', { type: 'button', class: 'btn cbi-button', click: () => dialog.close() }, ['取消']),
-							E('button', {
-								type: 'button', class: 'btn cbi-button cbi-button-positive',
-								click: () => {
-									if (!selector.value || !outlet.value || !dns.value.trim() ||
-										drafts.some(item => item !== original && item.ip === selector.value)) {
-										error.textContent = '请选择尚未添加的设备、出站，并填写 DNS。';
-										error.hidden = false;
-										return;
-									}
-									if (original)
-										drafts[index] = draft;
-									else
-										drafts.push(draft);
-									dialog.close();
-									renderIntoBody(data);
-								}
-							}, ['保存草稿'])
-							])
-						]);
-						dialog.addEventListener('close', () => dialog.remove());
-						body.append(dialog);
-						syncNodeChoices();
-						dialog.showModal();
-					};
 					drafts.forEach((draft, index) => {
 						controls.push(detail(draft.ip + '/32', E('div', {}, [
 							E('span', {}, [draft.outlet + ' · DNS ' + draft.dns + ' · 待应用 ']),
@@ -350,7 +366,7 @@ return view.extend({
 									try {
 										const selected = outlets.find(item => item.interface === draft.outlet);
 										await saveProfile(draft, selected, data.relay, async () => {
-											const result = await bindDevice(device.ip, device.mac, draft.dns.trim(), draft.outlet);
+											const result = await bindDevice(device.ip, device.mac, draft.dns.trim(), draft.outlet, '');
 											if (result.result !== 'ok' && result.result !== 'pending')
 												throw new Error(result.message);
 											drafts = drafts.filter(item => item !== draft);
@@ -377,6 +393,8 @@ return view.extend({
 					E('h3', {}, ['出口状态']),
 					detail('HomeProxy', homeproxy + ' · singtun0 ' + (data.homeproxy_tun ? '已启动' : '未启动')),
 					detail('共享出站中转', activeNode()?.label || '现有独立转发配置'),
+					...(data.relay ? [renderRelay(data.relay, writable,
+						outlets.find(item => Number(item.relay_listen) === data.relay.listen))] : []),
 					E('button', { type: 'button', class: 'btn cbi-button', click: event => run(event.currentTarget, () => null) }, ['刷新'])
 				]),
 				E('div', { class: 'cbi-section' }, [
@@ -391,9 +409,7 @@ return view.extend({
 				]),
 				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['设备绑定']),
-					...(data.relay ? [renderRelay(data.relay, writable,
-						outlets.find(item => Number(item.relay_listen) === data.relay.listen))] : []),
-					...(bindingRows.length ? bindingRows : [E('p', {}, ['当前没有设备绑定。'])]),
+					...(bindings.length ? [bindingTable] : [E('p', {}, ['当前没有设备绑定。'])]),
 					E('h3', {}, ['规则编辑']),
 					E('p', {}, ['新增和编辑草稿只修改本页。点击「应用待保存规则」后，路由器才会写入绑定。']),
 					...controls
@@ -406,7 +422,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v14.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v15.css') }),
 			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},

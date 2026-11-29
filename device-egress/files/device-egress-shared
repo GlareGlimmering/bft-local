@@ -5,7 +5,7 @@ binding=/etc/nftables.d/86-device-egress-shared.nft
 priority=1
 command=${1:-status}
 case "$command" in
-    apply|bind|unbind|enable|disable)
+    apply|bind|replace|unbind|enable|disable)
         lock /var/lock/device-egress.lock
         scratch=
         trap 'if [ -n "$scratch" ]; then rm -f "$scratch/old" "$scratch/new" "$scratch/rows"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
@@ -168,7 +168,16 @@ esac
 
 rows=$(bindings)
 case "$command" in
-    bind|apply)
+    bind|apply|replace)
+        removed=
+        kept=$rows
+        if [ "$command" = replace ]; then
+            [ "$#" = 6 ] || exit 2
+            removed=$(printf '%s\n' "$rows" | awk -v expected="$2" '$1 " " $2 " " $3 " " $4 == expected')
+            [ -n "$removed" ] || { echo 'The previous binding changed; reload it before editing' >&2; exit 1; }
+            kept=$(printf '%s\n' "$rows" | awk -v previous="$removed" '$0 != previous')
+            shift
+        fi
         [ "$#" -eq 4 ] || [ "$#" -eq 5 ] ||
             { echo 'Usage: device-egress apply CLIENT_IPV4 CLIENT_MAC DNS_IPV4 [WIREGUARD_INTERFACE]' >&2; exit 2; }
         ip=$2
@@ -184,16 +193,28 @@ case "$command" in
         check_priorities "$rows"
         [ "$(rules_at 18000)" != 'from all iif br-wg lookup 18473' ] ||
             { echo 'Disable the dedicated br-wg policy first' >&2; exit 1; }
-        if printf '%s\n' "$rows" | awk -v ip="$ip" -v mac="$mac" '$1 == ip || $2 == mac { found=1 } END { exit !found }'; then
+        if printf '%s\n' "$kept" | awk -v ip="$ip" -v mac="$mac" '$1 == ip || $2 == mac { found=1 } END { exit !found }'; then
             echo 'This IP or MAC is already bound' >&2
             exit 1
         fi
+        [ "$removed" != "$ip $mac $dns $dev $table" ] || exit 0
         scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
-        if [ -n "$rows" ]; then
-            printf '%s\n' "$rows" > "$scratch/rows"
+        if [ -n "$kept" ]; then
+            printf '%s\n' "$kept" > "$scratch/rows"
         fi
         printf '%s %s %s %s %s\n' "$ip" "$mac" "$dns" "$dev" "$table" >> "$scratch/rows"
         save_firewall
+        if [ -n "$removed" ]; then
+            read -r old_ip old_mac old_dns old_dev old_table <<EOF
+$removed
+EOF
+            if [ "$old_ip:$old_table" != "$ip:$table" ]; then
+                delete_rules "$old_ip" "$old_mac" "$old_dns" "$old_dev" "$old_table"
+            fi
+            if ! awk -v dev="$old_dev" '$4 == dev { found=1 } END { exit !found }' "$scratch/rows"; then
+                delete_route "$old_ip" "$old_mac" "$old_dns" "$old_dev" "$old_table"
+            fi
+        fi
         /etc/init.d/device-egress enable || exit 3
         enable_binding "$ip" "$mac" "$dns" "$dev" "$table" || exit 3
         ;;

@@ -17,6 +17,7 @@
 .bft-field:first-child, .bft-fields > small { grid-column: 1 / -1; }
 .bft-field input, .bft-field select { box-sizing: border-box; width: 100%; min-width: 0; }
 .bft-field input[readonly] { opacity: .7; }
+.bft-field[hidden], [role="tabpanel"][hidden] { display: none; }
 .bft-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
 .bft-hint { margin-top: .65rem; }
 .bft-subscription-row {
@@ -31,6 +32,8 @@
 	gap: .45rem .8rem;
 }
 .bft-subscription-node { padding-top: .55rem; }
+.bft-update-options { display: grid; gap: .7rem; max-width: 36rem; justify-items: start; }
+.bft-update-options .bft-field { width: 100%; }
 .bft-subscription-edit {
 	display: grid;
 	grid-template-columns: minmax(10rem, 1fr) minmax(0, 3fr);

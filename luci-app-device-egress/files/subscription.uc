@@ -1,4 +1,5 @@
 import { glob, readfile } from 'fs';
+import { sha256 } from 'digest';
 
 function decode(value) {
     if (index(replace(value, /%[0-9a-fA-F]{2}/g, ''), '%') >= 0)
@@ -92,6 +93,40 @@ function matches(node, outbound) {
         (outbound?.obfs?.password || '') == (node?.obfs?.password || '');
 }
 
+function fingerprint(node) {
+    return sha256(sprintf('%J', [node.server, node.port, node.password, node.sni, node.obfs]));
+}
+
+function selected(stored, revision, index) {
+    if (stored.revision != revision || !match(index || '', /^[0-9]{1,2}$/) || !stored.nodes[int(index)])
+        die('Stale subscription or invalid node');
+    return stored.nodes[int(index)];
+}
+
+function editNode(node, input) {
+    const label = trim(input.label || '');
+    const server = trim(input.server || '');
+    const sni = trim(input.sni || '');
+    const port = input.port || '';
+    const password = input.password || node.password;
+    const obfs = input.obfs || '';
+    const obfsPassword = input.obfsPassword || node.obfs?.password;
+    if (!label || length(label) > 160 || match(label, /[[:cntrl:]]/) ||
+        !match(server, /^([A-Za-z0-9.-]+|[0-9a-fA-F:.]+)$/) ||
+        !match(port, /^[0-9]{1,5}$/) || int(port) < 1 || int(port) > 65535 ||
+        (sni && !match(sni, /^[A-Za-z0-9.-]+$/)) ||
+        !password || length(password) > 1024 || match(password, /[[:cntrl:]]/) ||
+        (obfs && (obfs != 'salamander' || !obfsPassword ||
+            length(obfsPassword) > 1024 || match(obfsPassword, /[[:cntrl:]]/))))
+        die('Invalid HY2 node settings');
+    const result = { label, server, port: int(port), password, original: node.original || fingerprint(node) };
+    if (sni)
+        result.sni = sni;
+    if (obfs)
+        result.obfs = { type: obfs, password: obfsPassword };
+    return result;
+}
+
 const command = ARGV[0];
 if (command == 'configure') {
     const previous = readfile(ARGV[1]);
@@ -101,11 +136,28 @@ if (command == 'configure') {
     print({ name: ARGV[2], revision: ARGV[3], url, nodes });
 } else if (command == 'refresh') {
     const stored = json(readfile(ARGV[1]));
-    stored.nodes = parseSubscription(readfile(ARGV[2]));
+    const edits = {};
+    for (let node in stored.nodes)
+        if (node.original)
+            edits[node.original] = node;
+    stored.nodes = map(parseSubscription(readfile(ARGV[2])), node => edits[fingerprint(node)] || node);
+    stored.revision = ARGV[3];
+    print(stored);
+} else if (command == 'node-settings') {
+    const node = selected(json(readfile(ARGV[1])), ARGV[2], ARGV[3]);
+    print({ result: 'ok', label: node.label, server: node.server, port: node.port, sni: node.sni,
+        obfs: node.obfs?.type });
+} else if (command == 'edit-node') {
+    const stored = json(readfile(ARGV[1]));
+    const request = json(readfile(ARGV[2]));
+    const node = selected(stored, request.revision, request.index);
+    stored.nodes[int(request.index)] = editNode(node, request);
     stored.revision = ARGV[3];
     print(stored);
 } else if (command == 'url') {
     print(json(readfile(ARGV[1])).url);
+} else if (command == 'revision') {
+    print(json(readfile(ARGV[1])).revision);
 } else if (command == 'check') {
     if (json(readfile(ARGV[1])).revision != ARGV[2])
         exit(1);
@@ -134,7 +186,7 @@ if (command == 'configure') {
     print({ subscriptions, relay_editable: !!outbound });
 } else if (command == 'apply') {
     const subscription = json(readfile(ARGV[2]));
-    const node = subscription.revision == ARGV[3] ? subscription.nodes[int(ARGV[4])] : null;
+    const node = selected(subscription, ARGV[3], ARGV[4]);
     const config = json(readfile(ARGV[1]));
     const outbound = relayOutbound(config);
     if (!node || !outbound)

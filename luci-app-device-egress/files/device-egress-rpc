@@ -376,7 +376,7 @@ EOF
 
 apply_binding() {
     json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; return; }
-    json_get_vars ip mac dns outlet
+    json_get_vars ip mac dns outlet current
     case "$ip" in
         ''|*[!0-9.]*) result error 'Invalid IPv4 address'; return ;;
     esac
@@ -384,12 +384,19 @@ apply_binding() {
         ''|*[!0-9A-Fa-f:]*) result error 'Invalid MAC address'; return ;;
     esac
     mac=$(printf '%s' "$mac" | tr 'A-F' 'a-f')
-    if ! discovered_devices | awk -v mac="$mac" -v ip="$ip" '$1 == mac && $2 == ip { found=1 } END {exit !found}' ||
-       ! on_shared_lan "$ip"; then
+    source="${current%% *}"
+    identity="${current#* }"
+    if { [ "$source" != "$ip" ] || [ "${identity%% *}" != "$mac" ]; } &&
+       { ! discovered_devices | awk -v mac="$mac" -v ip="$ip" '$1 == mac && $2 == ip { found=1 } END {exit !found}' ||
+         ! on_shared_lan "$ip"; }; then
         result error 'The selected IPv4 and MAC must match a discovered device on br-lan'
         return
     fi
-    message=$("$backend" apply "$ip" "$mac" "$dns" "${outlet:-wg_egress}" 2>&1)
+    if [ -n "$current" ]; then
+        message=$("$backend" replace "$current" "$ip" "$mac" "$dns" "$outlet" 2>&1)
+    else
+        message=$("$backend" apply "$ip" "$mac" "$dns" "${outlet:-wg_egress}" 2>&1)
+    fi
     case "$?" in
         0) result ok '' ;;
         3) result pending "$message" ;;
@@ -400,6 +407,125 @@ apply_binding() {
 valid_subscription_id() {
     [ "${#1}" -eq 36 ] &&
         printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+}
+
+read_update_options() {
+    auto=0
+    hour=2
+    via=0
+    proxy=
+    userAgent=v2rayN
+    [ -r "$subscriptions/options.json" ] || return 0
+    json_load_file "$subscriptions/options.json" >/dev/null 2>&1 || return 0
+    json_get_vars auto hour via proxy userAgent
+    json_cleanup
+}
+
+update_options() (
+    read_update_options
+    json_init
+    json_add_string auto "$auto"
+    json_add_string hour "$hour"
+    json_add_string via "$via"
+    json_add_string proxy "$proxy"
+    json_add_string userAgent "$userAgent"
+    json_dump
+)
+
+save_update_options() (
+    json_load "$(cat)" >/dev/null 2>&1 || { result error '请求格式无效'; exit; }
+    json_get_vars auto hour via proxy userAgent
+    case "$auto:$via" in 0:0|0:1|1:0|1:1) ;; *) result error '更新选项无效'; exit ;; esac
+    case "$hour" in [0-9]|1[0-9]|2[0-3]) ;; *) result error '请选择有效的更新时间'; exit ;; esac
+    [ -n "$userAgent" ] || userAgent=v2rayN
+    if [ "${#userAgent}" -gt 256 ] || [ "${#proxy}" -gt 256 ]; then
+        result error 'User-Agent 或代理地址太长'
+        exit
+    fi
+    case "$userAgent" in *[![:print:]]*) result error 'User-Agent 含无效字符'; exit ;; esac
+    if [ -n "$proxy" ] || [ "$via" = 1 ]; then
+        if ! printf '%s\n' "$proxy" | grep -Eq '^(http|socks5h)://([A-Za-z0-9.-]+|\[[0-9A-Fa-f:]+\]):[0-9]{1,5}$' ||
+           ! valid_port "${proxy##*:}"; then
+            result error '请输入 HTTP 或 SOCKS5h 代理地址和端口'
+            exit
+        fi
+        case "$proxy" in *[![:graph:]]*) result error '代理地址含无效字符'; exit ;; esac
+    fi
+    umask 077
+    mkdir -p "$subscriptions" || { result error '无法创建订阅目录'; exit; }
+    lock /var/lock/device-egress-subscriptions.lock ||
+        { result error '无法锁定订阅目录'; exit; }
+    temporary=
+    trap 'if [ -n "$temporary" ]; then rm -f -- "$temporary"; fi; lock -u /var/lock/device-egress-subscriptions.lock' EXIT
+    temporary=$(mktemp "$subscriptions/.options.XXXXXX") ||
+        { result error '无法创建更新设置临时文件'; exit; }
+    json_init
+    json_add_string auto "$auto"
+    json_add_string hour "$hour"
+    json_add_string via "$via"
+    json_add_string proxy "$proxy"
+    json_add_string userAgent "$userAgent"
+    if ! json_dump > "$temporary" || ! mv "$temporary" "$subscriptions/options.json"; then
+        result error '无法保存更新设置'
+        exit
+    fi
+    scheduler=/etc/init.d/device-egress-subscriptions
+    if [ "$auto" = 1 ]; then
+        "$scheduler" enable && { "$scheduler" running || "$scheduler" start; }
+    else
+        "$scheduler" disable && { ! "$scheduler" running || "$scheduler" stop; }
+    fi >/dev/null 2>&1 || { result error '设置已保存，定时服务启动或停止失败'; exit; }
+    result ok ''
+)
+
+fetch_subscription() (
+    read_update_options
+    if [ "$via" = 1 ]; then
+        set -- --noproxy '' --proxy "$proxy"
+    else
+        set -- --noproxy '*'
+    fi
+    printf 'url = "%s"\n' "$url" |
+        curl -q --config - --proto '=https' --proto-redir '=https' --location --max-redirs 3 \
+            --globoff --fail --silent --connect-timeout 5 --max-time 15 --max-filesize 1048576 \
+            --user-agent "$userAgent" --output "$scratch/body" "$@" 2>/dev/null
+)
+
+read_node_settings() (
+    json_load "$(cat)" >/dev/null 2>&1 || { result error '请求格式无效'; exit; }
+    json_get_vars id revision index
+    if ! valid_subscription_id "$id" ||
+        ! ucode "$subscription_tool" node-settings "$subscriptions/$id.json" "$revision" "$index" 2>/dev/null; then
+        result error '节点已变更，请刷新后重试'
+    fi
+)
+
+subscription_schedule() {
+    umask 077
+    last=/var/run/bft-local-subscriptions.day
+    sleeper=
+    trap 'if [ -n "$sleeper" ]; then kill "$sleeper" 2>/dev/null; fi; exit 0' TERM INT
+    while :; do
+        read_update_options
+        today=$(date +%F)
+        if [ "$auto" = 1 ] && [ "$(date +%H)" -eq "$hour" ] &&
+           [ "$(cat "$last" 2>/dev/null)" != "$today" ]; then
+            printf '%s\n' "$today" > "$last"
+            for file in "$subscriptions"/*.json; do
+                id=${file##*/}
+                id=${id%.json}
+                valid_subscription_id "$id" || continue
+                revision=$(ucode "$subscription_tool" revision "$file" 2>/dev/null) || continue
+                printf '{"id":"%s","revision":"%s"}\n' "$id" "$revision" |
+                    "$0" call refreshSubscription | grep -q '"ok"' ||
+                    logger -t bft-local 'Scheduled subscription update failed'
+            done
+        fi
+        sleep 60 &
+        sleeper=$!
+        wait "$sleeper"
+        sleeper=
+    done
 }
 
 change_subscription() (
@@ -417,7 +543,6 @@ change_subscription() (
         result error '请求格式无效'
         exit
     fi
-    rm -f "$scratch/request"
     json_get_vars id revision name url
     json_cleanup
     if [ -z "$id" ] && [ "$mode" = save ]; then
@@ -432,6 +557,17 @@ change_subscription() (
     file="$subscriptions/$id.json"
     if [ "$mode" = remove ]; then
         if rm "$file"; then result ok ''; else result error '无法删除订阅'; fi
+        exit
+    fi
+    if [ "$mode" = edit-node ]; then
+        next_revision=$(cat /proc/sys/kernel/random/uuid)
+        if ! ucode "$subscription_tool" edit-node "$file" "$scratch/request" "$next_revision" > "$scratch/new" 2>/dev/null; then
+            result error '节点参数无效或节点列表已更新'
+        elif mv "$scratch/new" "$file"; then
+            result ok ''
+        else
+            result error '无法保存订阅节点'
+        fi
         exit
     fi
     if [ "$mode" = refresh ]; then
@@ -453,11 +589,7 @@ change_subscription() (
             result error '无法保存订阅设置'
             exit
         fi
-    elif ! printf 'url = "%s"\n' "$url" |
-            curl -q --config - --proto '=https' --proto-redir '=https' --location --max-redirs 3 \
-                --globoff --fail --silent --connect-timeout 5 --max-time 15 --max-filesize 1048576 \
-                --user-agent 'v2rayN (BFT Local)' \
-                --output "$scratch/body" 2>/dev/null; then
+    elif ! fetch_subscription; then
         result error '无法下载订阅，请检查链接、HTTPS 证书和路由器网络'
         exit
     elif ! ucode "$subscription_tool" refresh "$file" "$scratch/body" "$revision" > "$scratch/new" 2>/dev/null; then
@@ -468,8 +600,13 @@ change_subscription() (
 )
 
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"subscriptions":{},"subscriptionSettings":{},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
+    list:) printf '%s\n' '{"status":{},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
+    schedule:) subscription_schedule ;;
+    call:updateOptions) update_options ;;
+    call:saveUpdateOptions) save_update_options ;;
+    call:nodeSettings) read_node_settings ;;
+    call:editSubscriptionNode) change_subscription edit-node ;;
     call:subscriptions) ucode "$subscription_tool" list "$subscriptions" "$relay_config" 2>/dev/null ;;
     call:subscriptionSettings) ucode "$subscription_tool" settings "$subscriptions" 2>/dev/null ;;
     call:saveSubscription) change_subscription save ;;

@@ -7,6 +7,17 @@
 const readStatus = rpc.declare({ object: 'luci.device-egress', method: 'status', reject: true });
 const readNodes = rpc.declare({ object: 'luci.device-egress', method: 'subscriptions', reject: true });
 const readSettings = rpc.declare({ object: 'luci.device-egress', method: 'subscriptionSettings', reject: true });
+const readOptions = rpc.declare({ object: 'luci.device-egress', method: 'updateOptions', reject: true });
+const saveOptions = rpc.declare({
+	object: 'luci.device-egress', method: 'saveUpdateOptions', params: ['auto', 'hour', 'via', 'proxy', 'userAgent'], reject: true
+});
+const readNode = rpc.declare({
+	object: 'luci.device-egress', method: 'nodeSettings', params: ['id', 'revision', 'index'], reject: true
+});
+const saveNode = rpc.declare({
+	object: 'luci.device-egress', method: 'editSubscriptionNode',
+	params: ['id', 'revision', 'index', 'label', 'server', 'port', 'password', 'sni', 'obfs', 'obfsPassword'], reject: true
+});
 const saveSource = rpc.declare({
 	object: 'luci.device-egress', method: 'saveSubscription', params: ['id', 'revision', 'name', 'url'], reject: true
 });
@@ -21,7 +32,8 @@ const useNode = rpc.declare({
 });
 
 async function loadPage() {
-	return Promise.all([readStatus(), readNodes(), L.hasViewPermission() ? readSettings() : null]);
+	const writable = L.hasViewPermission();
+	return Promise.all([readStatus(), readNodes(), writable ? readSettings() : null, writable ? readOptions() : null]);
 }
 
 function alert(message, level) {
@@ -48,9 +60,10 @@ return view.extend({
 		const body = E('div');
 		let draft;
 		let busy = false;
+		let selectedTab = 'settings';
 
 		const updateView = () => {
-			const [status, library, settings] = page;
+			const [status, library, settings, options] = page;
 			const sources = settings?.subscriptions || [];
 			const groups = library.subscriptions || [];
 			const canSwitch = library.relay_editable && status.relay &&
@@ -142,9 +155,103 @@ return view.extend({
 				if (window.confirm('切换中转节点会重启共享转发，使用该出站的设备会短暂断开。继续？'))
 					settled(() => requireOK(useNode(source.id, source.revision, String(index))));
 			};
+			const optionsForm = () => {
+				const auto = E('input', { type: 'checkbox', checked: options.auto === '1' });
+				const via = E('input', { type: 'checkbox', checked: options.via === '1' });
+				const hour = E('select', { class: 'cbi-input-select' }, Array.from({ length: 24 }, (_, value) =>
+					E('option', { value }, [String(value).padStart(2, '0') + ':00'])));
+				hour.value = options.hour;
+				const proxy = E('input', { type: 'url', class: 'cbi-input-text', value: options.proxy,
+					placeholder: 'http://127.0.0.1:8080', spellcheck: 'false' });
+				const agent = E('input', { type: 'text', class: 'cbi-input-text', value: options.userAgent,
+					maxlength: 256, placeholder: 'v2rayN', spellcheck: 'false' });
+				const hourField = E('label', { class: 'bft-field', hidden: !auto.checked }, [
+					E('span', {}, ['每日更新时间（路由器时间）']), hour
+				]);
+				const proxyField = E('label', { class: 'bft-field', hidden: !via.checked }, [
+					E('span', {}, ['HTTP 或 SOCKS5h 代理地址']), proxy
+				]);
+				auto.addEventListener('change', () => { hourField.hidden = !auto.checked; });
+				via.addEventListener('change', () => { proxyField.hidden = !via.checked; });
+				return E('section', { class: 'cbi-section' }, [
+					E('h3', {}, ['更新方式']),
+					E('div', { class: 'bft-update-options' }, [
+						E('label', {}, [auto, ' 自动更新订阅']),
+						hourField,
+						E('label', {}, [via, ' 使用代理更新订阅']),
+						proxyField,
+						E('label', { class: 'bft-field' }, [E('span', {}, ['User-Agent']), agent]),
+						button('保存更新设置', () => settled(async () => {
+							await requireOK(saveOptions(auto.checked ? '1' : '0', hour.value,
+								via.checked ? '1' : '0', proxy.value.trim(), agent.value.trim()));
+							alert('更新设置已保存。', 'info');
+						}), 'save')
+					])
+				]);
+			};
+			const editNode = async (source, index) => {
+				if (busy)
+					return;
+				let node;
+				try {
+					node = await readNode(source.id, source.revision, String(index));
+					if (node.result !== 'ok')
+						throw new Error(node.message);
+				}
+				catch (error) {
+					alert(error.message, 'error');
+					return;
+				}
+				const field = (value, attributes = {}) => E('input', {
+					type: 'text', class: 'cbi-input-text', value: value || '', spellcheck: 'false', ...attributes
+				});
+				const label = field(node.label, { maxlength: 160 });
+				const server = field(node.server);
+				const port = field(node.port, { type: 'number', min: 1, max: 65535 });
+				const password = field('', { type: 'password', autocomplete: 'new-password', maxlength: 1024, placeholder: '留空保留原值' });
+				const sni = field(node.sni);
+				const obfs = E('select', { class: 'cbi-input-select' }, [
+					E('option', { value: '' }, ['关闭']),
+					E('option', { value: 'salamander' }, ['Salamander'])
+				]);
+				obfs.value = node.obfs || '';
+				const obfsPassword = field('', { type: 'password', autocomplete: 'new-password', maxlength: 1024, placeholder: '留空保留原值' });
+				const row = (title, input) => E('label', { class: 'bft-field' }, [E('span', {}, [title]), input]);
+				const obfsRow = row('混淆密码', obfsPassword);
+				obfsRow.hidden = !obfs.value;
+				obfs.addEventListener('change', () => { obfsRow.hidden = !obfs.value; });
+				const error = E('p', { class: 'alert-message warning', role: 'alert', hidden: true });
+				ui.showModal('编辑订阅节点', [
+					E('div', { class: 'bft-fields' }, [
+						row('名称', label), row('服务器', server), row('端口', port), row('认证密码', password),
+						row('TLS 服务器名称（SNI）', sni), row('混淆', obfs), obfsRow
+					]),
+					E('p', {}, ['保存后更新节点列表，选用节点时才应用到运行线路。']),
+					error,
+					E('div', { class: 'bft-actions' }, [
+						button('取消', () => ui.hideModal()),
+						button('保存节点', event => {
+							const control = event.currentTarget;
+							control.disabled = true;
+							settled(async () => {
+								try {
+									await requireOK(saveNode(source.id, source.revision, String(index),
+										label.value.trim(), server.value.trim(), port.value, password.value,
+										sni.value.trim(), obfs.value, obfsPassword.value));
+									ui.hideModal();
+								}
+								catch (failure) {
+									error.textContent = failure.message;
+									error.hidden = false;
+								}
+							}).finally(() => { control.disabled = false; });
+						}, 'save')
+					])
+				]);
+			};
 
-			dom.content(body, [
-				...(settings ? [E('section', { class: 'cbi-section' }, [
+			const settingsPane = settings ? E('div', { role: 'tabpanel', id: 'bft-tab-settings' }, [
+				E('section', { class: 'cbi-section' }, [
 					E('h3', {}, ['订阅设置']),
 					...sources.map(renderSource),
 					...(draft?.id === '' ? [renderEditor()] : []),
@@ -155,8 +262,9 @@ return view.extend({
 						}, 'add', !!draft),
 						button('更新全部订阅', () => settled(() => updateSources(sources)), 'apply', !!draft || !sources.length)
 					])
-				])] : []),
-				E('section', { class: 'cbi-section' }, [
+				]), optionsForm()
+			]) : null;
+			const nodesPane = E('section', { class: 'cbi-section', role: 'tabpanel', id: 'bft-tab-nodes' }, [
 					E('h3', {}, ['订阅节点']),
 					...(groups.some(source => source.nodes.length) ? groups.filter(source => source.nodes.length).map(source =>
 						E('div', { class: 'bft-subscription-row' }, [
@@ -164,6 +272,7 @@ return view.extend({
 							...source.nodes.map((node, index) => E('div', { class: 'bft-subscription-node' }, [
 								E('span', {}, [node.label]),
 								...(canSwitch && node.active ? [E('span', {}, ['使用中'])] : []),
+								...(settings ? [button('编辑', () => editNode(source, index), 'edit', !!draft)] : []),
 								...(settings && canSwitch && !node.active ? [
 									button('用于当前出站', () => chooseNode(source, index), null, !!draft)
 								] : [])
@@ -172,8 +281,37 @@ return view.extend({
 					) : [E('p', {}, ['暂无订阅节点。保存链接后，点击「更新」拉取。'])]),
 					...(!canSwitch && groups.some(source => source.nodes.length) ?
 						[E('p', {}, ['配置独立 UDP 转发和 WireGuard 出口后，即可选用订阅节点。'])] : [])
-				])
 			]);
+			if (!settingsPane) {
+				dom.content(body, nodesPane);
+				return;
+			}
+			const tabs = [
+				{ key: 'settings', label: '订阅', pane: settingsPane },
+				{ key: 'nodes', label: '节点', pane: nodesPane }
+			];
+			const bar = E('ul', { class: 'cbi-tabmenu', role: 'tablist', 'aria-label': '订阅管理' });
+			const switchTab = key => {
+				selectedTab = key;
+				for (const tab of tabs) {
+					const active = tab.key === key;
+					tab.pane.hidden = !active;
+					tab.entry.className = active ? 'cbi-tab' : 'cbi-tab-disabled';
+					tab.link.setAttribute('aria-selected', String(active));
+				}
+			};
+			for (const tab of tabs) {
+				tab.link = E('a', {
+					id: 'bft-nav-' + tab.key, href: '#bft-tab-' + tab.key, role: 'tab',
+					'aria-controls': tab.pane.id,
+					click: event => { event.preventDefault(); switchTab(tab.key); }
+				}, [tab.label]);
+				tab.pane.setAttribute('aria-labelledby', tab.link.id);
+				tab.entry = E('li', { role: 'presentation' }, [tab.link]);
+				bar.append(tab.entry);
+			}
+			switchTab(selectedTab);
+			dom.content(body, [bar, settingsPane, nodesPane]);
 		};
 
 		updateView();
@@ -182,7 +320,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v14.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v15.css') }),
 			E('h2', { class: 'bft-brand' }, [
 				E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 订阅管理'
 			]), body

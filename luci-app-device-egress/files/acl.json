@@ -8,7 +8,7 @@
     },
     "write": {
       "ubus": {
-        "luci.device-egress": ["bind", "unbind", "setPeerKey", "setRelayTarget", "rotateLocalKey", "subscriptionSettings", "saveSubscription", "refreshSubscription", "removeSubscription", "useSubscriptionNode"]
+        "luci.device-egress": ["bind", "unbind", "setPeerKey", "setRelayTarget", "rotateLocalKey", "subscriptionSettings", "saveSubscription", "refreshSubscription", "removeSubscription", "useSubscriptionNode", "updateOptions", "saveUpdateOptions", "nodeSettings", "editSubscriptionNode"]
       }
     }
   }
