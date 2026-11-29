@@ -93,18 +93,29 @@ function matches(node, outbound) {
 }
 
 const command = ARGV[0];
-if (command == 'save') {
-    const nodes = parseSubscription(readfile(ARGV[1]));
-    print({ name: ARGV[2], revision: ARGV[3], url: readfile(ARGV[4]), nodes });
+if (command == 'configure') {
+    const previous = readfile(ARGV[1]);
+    const stored = previous ? json(previous) : null;
+    const url = readfile(ARGV[4]);
+    const nodes = stored?.url == url ? stored.nodes : [];
+    print({ name: ARGV[2], revision: ARGV[3], url, nodes });
+} else if (command == 'refresh') {
+    const stored = json(readfile(ARGV[1]));
+    stored.nodes = parseSubscription(readfile(ARGV[2]));
+    stored.revision = ARGV[3];
+    print(stored);
 } else if (command == 'url') {
     print(json(readfile(ARGV[1])).url);
 } else if (command == 'check') {
     if (json(readfile(ARGV[1])).revision != ARGV[2])
         exit(1);
-} else if (command == 'list') {
+} else if (command == 'list' || command == 'settings') {
     let outbound = null;
-    try { outbound = relayOutbound(json(readfile(ARGV[2]))); }
-    catch (error) {}
+    if (command == 'list') {
+        const config = readfile(ARGV[2]);
+        try { outbound = config ? relayOutbound(json(config)) : null; }
+        catch (error) {}
+    }
     const subscriptions = [];
     for (let file in glob(ARGV[1] + '/*.json') || []) {
         const id = match(file, /\/([0-9a-f-]{36})\.json$/)?.[1];
@@ -113,10 +124,12 @@ if (command == 'save') {
         let subscription;
         try { subscription = json(readfile(file)); }
         catch (error) { continue; }
-        push(subscriptions, {
-            id, name: subscription.name, revision: subscription.revision,
-            nodes: map(subscription.nodes, (node) => ({ label: node.label, active: !!matches(node, outbound) }))
-        });
+        const entry = { id, name: subscription.name, revision: subscription.revision };
+        if (command == 'settings')
+            entry.url = subscription.url;
+        else
+            entry.nodes = map(subscription.nodes, (node) => ({ label: node.label, active: !!matches(node, outbound) }));
+        push(subscriptions, entry);
     }
     print({ subscriptions, relay_editable: !!outbound });
 } else if (command == 'apply') {

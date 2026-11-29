@@ -10,24 +10,6 @@ const readSubscriptions = rpc.declare({
 	method: 'subscriptions',
 	reject: true
 });
-const saveSubscription = rpc.declare({
-	object: 'luci.device-egress',
-	method: 'saveSubscription',
-	params: ['id', 'revision', 'name', 'url'],
-	reject: true
-});
-const removeSubscription = rpc.declare({
-	object: 'luci.device-egress',
-	method: 'removeSubscription',
-	params: ['id', 'revision'],
-	reject: true
-});
-const useSubscriptionNode = rpc.declare({
-	object: 'luci.device-egress',
-	method: 'useSubscriptionNode',
-	params: ['id', 'revision', 'index'],
-	reject: true
-});
 const bindDevice = rpc.declare({
 	object: 'luci.device-egress',
 	method: 'bind',
@@ -128,75 +110,6 @@ return view.extend({
 				busy = false;
 				button.disabled = false;
 			}
-		};
-		const editSubscription = (source) => {
-			const name = E('input', { class: 'cbi-input-text', value: source?.name || '', maxlength: 120 });
-			const url = E('input', {
-				class: 'cbi-input-text', type: 'password', autocomplete: 'off', spellcheck: 'false', maxlength: 4096,
-				placeholder: source ? '留空沿用已保存的链接' : 'https://'
-			});
-			const error = E('p', { class: 'alert-message warning', role: 'alert', hidden: true });
-			ui.showModal(source ? '编辑订阅' : '新增订阅', [
-				E('div', { class: 'bft-fields' }, [
-					E('label', { class: 'bft-field' }, [E('span', {}, ['名称']), name]),
-					E('label', { class: 'bft-field' }, [E('span', {}, ['HTTPS 订阅链接']), url])
-				]),
-				error,
-				E('div', { class: 'bft-actions' }, [
-					E('button', { type: 'button', class: 'btn cbi-button', click: () => ui.hideModal() }, ['取消']),
-					E('button', {
-						type: 'button', class: 'btn cbi-button cbi-button-positive',
-						click: event => run(event.currentTarget, async () => {
-							const result = await saveSubscription(source?.id || '', source?.revision || '',
-								name.value.trim(), url.value.trim());
-							if (result.result === 'ok')
-								ui.hideModal();
-							else {
-								error.textContent = result.message;
-								error.hidden = false;
-							}
-						})
-					}, ['保存并拉取'])
-				])
-			]);
-		};
-		const renderSubscriptions = (data, writable) => {
-			const subscriptions = library.subscriptions || [];
-			const canActivate = library.relay_editable && data.relay &&
-				stateOutlets.some(item => Number(item.relay_listen) === relayListen);
-			return E('div', { class: 'cbi-section' }, [
-				E('h3', {}, ['BFT Local 订阅']),
-				E('p', {}, ['拉取后可选择 HY2 节点作为共享转发的中转。更新订阅只刷新节点列表。']),
-				...(!canActivate ? [E('p', { class: 'bft-hint' }, ['配置独立的回环 UDP 转发与 WireGuard 出口后，可以启用订阅节点。'])] : []),
-				...subscriptions.map(source => detail(source.name, E('div', {}, [
-					...source.nodes.map((node, index) => E('div', {}, [
-						E('span', {}, [node.label + (node.active && canActivate ? ' · 使用中' : '')]),
-						...(writable && canActivate && !node.active ? [E('button', {
-							type: 'button', class: 'btn cbi-button',
-							click: event => {
-								if (window.confirm('使用此节点会重启共享转发，绑定到该出口的设备会短暂断开。继续？'))
-									run(event.currentTarget, () => useSubscriptionNode(source.id, source.revision, String(index)));
-							}
-						}, ['用于当前出站'])] : [])
-					])),
-					...(writable ? [E('div', {}, [
-						E('button', { type: 'button', class: 'btn cbi-button', click: () => editSubscription(source) }, ['编辑']),
-						E('button', {
-							type: 'button', class: 'btn cbi-button',
-							click: event => run(event.currentTarget, () => saveSubscription(source.id, source.revision, source.name, ''))
-						}, ['更新节点']),
-						E('button', {
-							type: 'button', class: 'btn cbi-button cbi-button-negative',
-							click: event => {
-								if (window.confirm('删除此订阅及缓存节点？当前转发配置会保留。'))
-									run(event.currentTarget, () => removeSubscription(source.id, source.revision));
-							}
-						}, ['删除'])
-					])] : [])
-				]))),
-				...(writable ? [E('button', { type: 'button', class: 'btn cbi-button',
-					click: () => editSubscription(null) }, ['新增订阅'])] : [])
-			]);
 		};
 		const renderKeys = (outlet, writable) => {
 			const rows = [
@@ -466,7 +379,6 @@ return view.extend({
 					detail('共享出站中转', activeNode()?.label || '现有独立转发配置'),
 					E('button', { type: 'button', class: 'btn cbi-button', click: event => run(event.currentTarget, () => null) }, ['刷新'])
 				]),
-				renderSubscriptions(data, writable),
 				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['本机 WireGuard 公钥']),
 					...outlets.map(item => renderKeys(item, writable))
@@ -494,7 +406,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v12.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v14.css') }),
 			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},

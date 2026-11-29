@@ -434,44 +434,46 @@ change_subscription() (
         if rm "$file"; then result ok ''; else result error '无法删除订阅'; fi
         exit
     fi
-    if [ -z "$url" ] && [ -f "$file" ]; then
+    if [ "$mode" = refresh ]; then
         url=$(ucode "$subscription_tool" url "$file" 2>/dev/null) || url=
+    elif [ -z "$name" ] || [ "${#name}" -gt 120 ]; then
+        result error '请输入订阅名称'
+        exit
     fi
     case "$url" in
         *[![:graph:]]*|*\"*|*\\*|*\#*) result error '订阅链接格式无效'; exit ;;
         https://?*) ;;
         *) result error '请输入 HTTPS 订阅链接'; exit ;;
     esac
-    if [ -z "$name" ] || [ "${#name}" -gt 120 ] || [ "${#url}" -gt 4096 ]; then
-        result error '订阅名称或链接格式无效'
-        exit
-    fi
-    if ! printf '%s' "$url" > "$scratch/url" ||
-       ! printf 'url = "%s"\n' "$url" |
+    [ "${#url}" -le 4096 ] || { result error '订阅链接太长'; exit; }
+    revision=$(cat /proc/sys/kernel/random/uuid)
+    if [ "$mode" = save ]; then
+        if ! printf '%s' "$url" > "$scratch/url" ||
+           ! ucode "$subscription_tool" configure "$file" "$name" "$revision" "$scratch/url" > "$scratch/new" 2>/dev/null; then
+            result error '无法保存订阅设置'
+            exit
+        fi
+    elif ! printf 'url = "%s"\n' "$url" |
             curl -q --config - --proto '=https' --proto-redir '=https' --location --max-redirs 3 \
                 --globoff --fail --silent --connect-timeout 5 --max-time 15 --max-filesize 1048576 \
                 --user-agent 'v2rayN (BFT Local)' \
                 --output "$scratch/body" 2>/dev/null; then
         result error '无法下载订阅，请检查链接、HTTPS 证书和路由器网络'
         exit
-    fi
-    revision=$(cat /proc/sys/kernel/random/uuid)
-    if ! ucode "$subscription_tool" save "$scratch/body" "$name" "$revision" "$scratch/url" > "$scratch/new" 2>/dev/null; then
+    elif ! ucode "$subscription_tool" refresh "$file" "$scratch/body" "$revision" > "$scratch/new" 2>/dev/null; then
         result error '订阅中没有受支持的 HY2 节点'
         exit
     fi
     if mv "$scratch/new" "$file"; then result ok ''; else result error '无法保存订阅'; fi
 )
 
-report_subscriptions() {
-    ucode "$subscription_tool" list "$subscriptions" "$relay_config" 2>/dev/null
-}
-
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"subscriptions":{},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
+    list:) printf '%s\n' '{"status":{},"subscriptions":{},"subscriptionSettings":{},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
-    call:subscriptions) report_subscriptions ;;
+    call:subscriptions) ucode "$subscription_tool" list "$subscriptions" "$relay_config" 2>/dev/null ;;
+    call:subscriptionSettings) ucode "$subscription_tool" settings "$subscriptions" 2>/dev/null ;;
     call:saveSubscription) change_subscription save ;;
+    call:refreshSubscription) change_subscription refresh ;;
     call:removeSubscription) change_subscription remove ;;
     call:useSubscriptionNode) update_relay node ;;
     call:bind) apply_binding ;;

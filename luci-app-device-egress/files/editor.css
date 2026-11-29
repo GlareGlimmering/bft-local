@@ -19,4 +19,26 @@
 .bft-field input[readonly] { opacity: .7; }
 .bft-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: .6rem; margin-top: 1rem; }
 .bft-hint { margin-top: .65rem; }
+.bft-subscription-row {
+	padding: .85rem 0;
+	border-top: 1px solid var(--border-color-medium, ButtonBorder);
+}
+.bft-subscription-url { margin-block: .4rem; overflow-wrap: anywhere; }
+.bft-subscription-controls, .bft-subscription-node {
+	display: flex;
+	align-items: center;
+	flex-wrap: wrap;
+	gap: .45rem .8rem;
+}
+.bft-subscription-node { padding-top: .55rem; }
+.bft-subscription-edit {
+	display: grid;
+	grid-template-columns: minmax(10rem, 1fr) minmax(0, 3fr);
+	gap: .7rem 1rem;
+	padding: .65rem 0;
+}
+.bft-subscription-edit .bft-actions { grid-column: 1 / -1; margin-top: 0; }
+@media (max-width: 44rem) {
+	.bft-subscription-edit { grid-template-columns: minmax(0, 1fr); }
+}
 @media (max-width: 35rem) { .bft-fields { grid-template-columns: 1fr; } }
