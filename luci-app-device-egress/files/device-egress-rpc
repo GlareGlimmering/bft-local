@@ -46,7 +46,7 @@ EOF
     if [ "$mode" = target ]; then
         json_get_vars current address port
         valid_ipv4 "$address" && valid_port "$port" ||
-            { result error '请输入落地机的 IPv4 地址和有效的 UDP 端口'; exit; }
+            { result error '请输入BFT Exit 的 IPv4 地址和有效的 UDP 端口'; exit; }
         if [ "$current" != "$old_address:$old_port" ]; then
             result error '转发目标已变更，请刷新页面后重试'
             exit
@@ -161,7 +161,7 @@ replace_public_key() (
     [ "$peers" = "$current" ] ||
         { result error '接口必须只有一个对端，且公钥须与页面所示一致。请刷新后重试'; exit; }
     [ "$(wg show "$outlet" public-key 2>/dev/null)" != "$key" ] ||
-        { result error '落地公钥不能与本机公钥相同'; exit; }
+        { result error 'BFT Exit 公钥不能与本机公钥相同'; exit; }
     if [ "$current" = "$key" ]; then result ok ''; exit; fi
 
     section=
@@ -230,7 +230,7 @@ rotate_local_key() (
         exit
     fi
     if wg set "$outlet" private-key "$scratch/new" 2>/dev/null; then
-        result ok '本机公钥已更新，请同步到落地端'
+        result ok '本机公钥已更新，请同步到 BFT Exit'
         exit
     fi
     persist_local_key "$outlet" "$scratch/new" "$scratch/old" &&
@@ -290,22 +290,32 @@ report_status() {
         json_add_object ''
         json_add_string interface "$iface"
         json_add_boolean up "$tunnel"
+        persistent=0
+        [ "$(uci -q get "network.$iface.proto")" != wireguard ] || persistent=1
         public_key=$(wg show "$iface" public-key 2>/dev/null)
+        if ! key_format "$public_key" && [ "$persistent" = 1 ]; then
+            public_key=$(uci -q get "network.$iface.private_key" | wg pubkey 2>/dev/null)
+        fi
         if key_format "$public_key"; then
             json_add_string public_key "$public_key"
         fi
         peer=$(wg show "$iface" peers 2>/dev/null)
         peer_editable=0
+        endpoint=
         if key_format "$peer"; then
             json_add_string peer_key "$peer"
-            wg show "$iface" endpoints 2>/dev/null |
-                awk -v key="$peer" '$1 == key && $2 ~ /^127\.0\.0\.1:[0-9]+$/ { ok=1 } END { exit !ok }' &&
-                peer_editable=1
+            endpoint=$(wg show "$iface" endpoints 2>/dev/null | awk -v key="$peer" '
+                $1 == key && $2 ~ /^127[.]0[.]0[.]1:[0-9]+$/ { sub(/^.*:/, "", $2); print $2 }')
+            [ -z "$endpoint" ] || peer_editable=1
         fi
-        persistent=0
-        [ "$(uci -q get "network.$iface.proto")" != wireguard ] || persistent=1
+        if [ -z "$endpoint" ] && section=$(configured_peer "$iface"); then
+            host=$(uci -q get "network.$section.endpoint_host")
+            port=$(uci -q get "network.$section.endpoint_port")
+            if [ "$host" = 127.0.0.1 ] && valid_port "$port"; then
+                endpoint=$port
+            fi
+        fi
         json_add_boolean peer_editable "$peer_editable"
-        endpoint=$(wg show "$iface" endpoints 2>/dev/null | awk -v key="$peer" '$1 == key && $2 ~ /^127\.0\.0\.1:[0-9]+$/ { sub(/^.*:/, "", $2); print $2 }')
         json_add_string relay_listen "$endpoint"
         json_add_boolean persistent "$persistent"
         handshake=$(wg show "$iface" latest-handshakes 2>/dev/null | awk '$2 > last {last=$2} END {print last+0}')

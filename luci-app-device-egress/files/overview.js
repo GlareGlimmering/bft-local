@@ -106,7 +106,7 @@ return view.extend({
 		};
 		const renderKeys = (outlet, writable) => {
 			const key = E('input', { type: 'text', class: 'cbi-input-text',
-				value: outlet.public_key || '', readonly: true, spellcheck: 'false',
+				value: outlet.public_key || '', placeholder: '未找到接口密钥', readonly: true, spellcheck: 'false',
 				'aria-label': '本机 WireGuard 公钥' });
 			const copy = E('button', {
 				type: 'button', class: 'btn cbi-button', disabled: !outlet.public_key || null,
@@ -135,11 +135,11 @@ return view.extend({
 					(outlet.handshake ? new Date(outlet.handshake * 1000).toLocaleString() : '无记录')]),
 				E('div', { class: 'bft-public-key' }, [key, copy])
 			];
-			if (writable && outlet.public_key)
+			if (writable && outlet.up && outlet.public_key)
 				rows.push(E('button', {
 					type: 'button', class: 'btn cbi-button',
 					click: event => {
-						if (window.confirm('立即生成并切换本机密钥？该出口上的所有设备会断网，直到落地更新本机公钥。'))
+						if (window.confirm('立即生成并切换本机密钥？该出口上的所有设备会断网，直到 BFT Exit 更新本机公钥。'))
 							run(event.currentTarget, () => rotateLocalKey(outlet.interface, outlet.public_key));
 					}
 				}, ['随机生成本机公钥']));
@@ -156,11 +156,11 @@ return view.extend({
 				})
 			]);
 			return [
-				input('落地公钥', 'peer', outlet?.peer_key, outlet?.peer_editable, { maxlength: 44, spellcheck: 'false' }),
-				input('落地 IPv4', 'host', managed ? relay.address : '', managed, { maxlength: 15 }),
-				input('落地 UDP 端口', 'port', managed ? relay.port : '', managed, { type: 'number', min: 1, max: 65535 }),
+				input('BFT Exit 公钥', 'peer', outlet?.peer_key, outlet?.peer_editable, { maxlength: 44, spellcheck: 'false' }),
+				input('BFT Exit IPv4', 'host', managed ? relay.address : '', managed, { maxlength: 15 }),
+				input('BFT Exit UDP 端口', 'port', managed ? relay.port : '', managed, { type: 'number', min: 1, max: 65535 }),
 				...(managed ? [] : [E('small', { class: 'bft-hint' }, [outlet ?
-					'这个出站没有关联可管理的本机 UDP 转发。' : '选择出站后载入落地配置。'])])
+					'这个出站没有关联可管理的本机 UDP 转发。' : '选择出站后载入 BFT Exit 配置。'])])
 			];
 		};
 		const saveProfile = async (draft, outlet, relay, next = async () => {}) => {
@@ -251,7 +251,7 @@ return view.extend({
 					}
 					if (binding) {
 						if (['peer', 'host', 'port'].some(field => draft[field] !== undefined) &&
-							!window.confirm('落地参数由使用此出站的设备共享。保存后会更新共享配置，继续吗？'))
+							!window.confirm('BFT Exit 参数由使用此出站的设备共享。保存后会更新共享配置，继续吗？'))
 							return;
 						const current = [binding.ip, binding.mac, binding.dns, binding.interface].join(' ');
 						run(event.currentTarget, async () => {
@@ -279,7 +279,7 @@ return view.extend({
 						E('label', { class: 'bft-field' }, [E('span', {}, ['出站']), outlet]),
 						E('label', { class: 'bft-field' }, [E('span', {}, ['隧道内 DNS']), dns])
 					]),
-					E('h5', { class: 'bft-editor-section' }, ['落地参数']),
+					E('h5', { class: 'bft-editor-section' }, ['BFT Exit 参数']),
 					profile,
 					error,
 					E('div', { class: 'right bft-actions' }, [
@@ -346,9 +346,9 @@ return view.extend({
 
 							const hasEndpointEdit = entries.some(({ draft }) => ['peer', 'host', 'port'].some(field => draft[field] !== undefined));
 							if (hasEndpointEdit && (entries.length !== 1 ||
-								!window.confirm('落地配置属于共享出站，会影响该出口上所有绑定。不同时提交其他规则。继续？'))) {
+								!window.confirm('BFT Exit 配置属于共享出站，会影响该出口上所有绑定。不同时提交其他规则。继续？'))) {
 								if (entries.length !== 1)
-									ui.addNotification(null, E('p', {}, ['修改共享落地配置时，请单独应用一条规则。']), 'warning');
+									ui.addNotification(null, E('p', {}, ['修改共享 BFT Exit 配置时，请单独应用一条规则。']), 'warning');
 								return;
 							}
 							run(event.currentTarget, async () => {
@@ -406,7 +406,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v20.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v21.css') }),
 			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},

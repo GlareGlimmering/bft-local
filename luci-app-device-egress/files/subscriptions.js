@@ -309,7 +309,7 @@ return view.extend({
 					...nodeGroups.map(renderNodeGroup)
 				])] : [E('p', {}, ['暂无订阅节点。保存链接后，点击「更新」拉取。'])]),
 				...(!canSwitch && nodeGroups.length ?
-					[E('p', { class: 'bft-hint' }, ['配置独立 UDP 转发和 WireGuard 出口后，即可选用订阅节点。'])] : [])
+					[E('p', { class: 'bft-hint' }, ['尚未找到与本机 UDP 转发匹配的 WireGuard 出口。请检查接口和 Peer 的回环端口。'])] : [])
 			]);
 			if (!settingsPane) {
 				dom.content(body, nodesPane);
@@ -349,7 +349,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v20.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v21.css') }),
 			E('h2', { class: 'bft-brand' }, [
 				E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 订阅管理'
 			]), body
