@@ -2,6 +2,9 @@
 .modal.bft-modal {
 	width: min(36rem, calc(100% - 2rem));
 }
+.bft-public-key { display: flex; align-items: center; gap: .5rem; margin-bottom: .5rem; }
+.bft-public-key input { width: min(28rem, 100%); min-width: 0; }
+.bft-public-key button { flex-shrink: 0; }
 .bft-editor-section { margin-block: 1.2rem .65rem; }
 .bft-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .7rem 1rem; }
 .bft-field { min-width: 0; display: grid; gap: .35rem; }

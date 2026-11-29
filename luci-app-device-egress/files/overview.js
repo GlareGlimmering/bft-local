@@ -105,11 +105,35 @@ return view.extend({
 			}
 		};
 		const renderKeys = (outlet, writable) => {
+			const key = E('input', { type: 'text', class: 'cbi-input-text',
+				value: outlet.public_key || '', readonly: true, spellcheck: 'false',
+				'aria-label': '本机 WireGuard 公钥' });
+			const copy = E('button', {
+				type: 'button', class: 'btn cbi-button', disabled: !outlet.public_key || null,
+				click: async () => {
+					try {
+						if (navigator.clipboard)
+							await navigator.clipboard.writeText(key.value);
+						else {
+							key.focus();
+							key.select();
+							if (!document.execCommand('copy'))
+								throw new Error();
+							copy.focus();
+						}
+						copy.textContent = '已复制';
+					}
+					catch (_) {
+						key.focus();
+						key.select();
+						ui.addNotification(null, E('p', {}, ['公钥已选中，请手动复制。']), 'warning');
+					}
+				}
+			}, ['复制']);
 			const rows = [
 				E('p', {}, [(outlet.up ? '接口已启动' : '接口未启动') + ' · 最近握手 ' +
 					(outlet.handshake ? new Date(outlet.handshake * 1000).toLocaleString() : '无记录')]),
-				E('input', { type: 'text', class: 'cbi-input-text', size: 44,
-					value: outlet.public_key || '', readonly: true, spellcheck: 'false' })
+				E('div', { class: 'bft-public-key' }, [key, copy])
 			];
 			if (writable && outlet.public_key)
 				rows.push(E('button', {
@@ -382,7 +406,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v19.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v20.css') }),
 			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},
