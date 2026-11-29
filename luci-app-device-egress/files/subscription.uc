@@ -1,0 +1,144 @@
+import { glob, readfile } from 'fs';
+
+function decode(value) {
+    if (index(replace(value, /%[0-9a-fA-F]{2}/g, ''), '%') >= 0)
+        die('Invalid URL encoding');
+    return replace(value, /%([0-9a-fA-F]{2})/g, (_, hex) => chr(int(hex, 16)));
+}
+
+function parseNode(line) {
+    const parts = match(line, /^(hy2|hysteria2):\/\/([^@\/?#[:space:]]+)@(\[[0-9a-fA-F:.]+\]|[a-zA-Z0-9.-]+)(:([0-9]+))?\/?(\?([^#[:space:]]*))?(#(.*))?$/);
+    if (!parts)
+        return null;
+    const port = int(parts[5] || '443');
+    const password = decode(parts[2]);
+    if (port < 1 || port > 65535 || !password || match(password, /[[:cntrl:]]/))
+        return null;
+
+    const options = {};
+    for (let item in split(parts[7] || '', '&')) {
+        if (!item)
+            continue;
+        const pair = match(item, /^([^=]+)=(.*)$/);
+        if (!pair || pair[1] in options)
+            return null;
+        options[pair[1]] = decode(pair[2]);
+    }
+    if ((options.insecure && options.insecure != '0' && options.insecure != 'false') ||
+        options.pinSHA256 || options.ech || options.mport)
+        return null;
+    if (options.sni && !match(options.sni, /^[A-Za-z0-9.-]+$/))
+        return null;
+    if ((options.obfs && options.obfs != 'salamander') ||
+        (!!options.obfs != !!options['obfs-password']))
+        return null;
+
+    const host = parts[3];
+    const server = substr(host, 0, 1) == '[' ? substr(host, 1, length(host) - 2) : host;
+    const label = substr(replace(decode(parts[9] || ''), /[[:cntrl:]]/g, ' '), 0, 160);
+    const node = { label: trim(label) || (parts[3] + ':' + port), server, port, password };
+    if (options.sni)
+        node.sni = options.sni;
+    if (options.obfs)
+        node.obfs = { type: options.obfs, password: options['obfs-password'] };
+    return node;
+}
+
+function parseSubscription(body) {
+    body = trim(replace(body || '', /^\xEF\xBB\xBF/, ''));
+    const compact = replace(body, /[[:space:]]/g, '');
+    if (compact && match(compact, /^[a-zA-Z0-9+\/_-]+=*$/)) {
+        let base64 = replace(replace(compact, /-/g, '+'), /_/g, '/');
+        while (length(base64) % 4)
+            base64 += '=';
+        body = b64dec(base64) || '';
+    }
+
+    const nodes = [];
+    const seen = {};
+    for (let line in split(body, '\n')) {
+        let node;
+        try { node = parseNode(trim(line)); }
+        catch (error) { continue; }
+        if (!node)
+            continue;
+        const key = sprintf('%J', [node.server, node.port, node.password, node.sni, node.obfs]);
+        if (!(key in seen)) {
+            seen[key] = true;
+            push(nodes, node);
+        }
+        if (length(nodes) >= 100)
+            break;
+    }
+    if (!length(nodes))
+        die('No supported Hysteria2 nodes');
+    return nodes;
+}
+
+function relayOutbound(config) {
+    const outbound = config?.outbounds?.[0];
+    if (length(config?.outbounds) != 1 || outbound?.type != 'hysteria2' ||
+        outbound?.tls?.enabled != true || config?.route?.final != outbound.tag ||
+        outbound.server_ports || outbound.detour)
+        return null;
+    return outbound;
+}
+
+function matches(node, outbound) {
+    return outbound && outbound.server == node.server && outbound.server_port == node.port &&
+        outbound.password == node.password && !outbound.tls.insecure &&
+        (outbound.tls.server_name || '') == (node.sni || '') &&
+        (outbound?.obfs?.type || '') == (node?.obfs?.type || '') &&
+        (outbound?.obfs?.password || '') == (node?.obfs?.password || '');
+}
+
+const command = ARGV[0];
+if (command == 'save') {
+    const nodes = parseSubscription(readfile(ARGV[1]));
+    print({ name: ARGV[2], revision: ARGV[3], url: readfile(ARGV[4]), nodes });
+} else if (command == 'url') {
+    print(json(readfile(ARGV[1])).url);
+} else if (command == 'check') {
+    if (json(readfile(ARGV[1])).revision != ARGV[2])
+        exit(1);
+} else if (command == 'list') {
+    let outbound = null;
+    try { outbound = relayOutbound(json(readfile(ARGV[2]))); }
+    catch (error) {}
+    const subscriptions = [];
+    for (let file in glob(ARGV[1] + '/*.json') || []) {
+        const id = match(file, /\/([0-9a-f-]{36})\.json$/)?.[1];
+        if (!id)
+            continue;
+        let subscription;
+        try { subscription = json(readfile(file)); }
+        catch (error) { continue; }
+        push(subscriptions, {
+            id, name: subscription.name, revision: subscription.revision,
+            nodes: map(subscription.nodes, (node) => ({ label: node.label, active: !!matches(node, outbound) }))
+        });
+    }
+    print({ subscriptions, relay_editable: !!outbound });
+} else if (command == 'apply') {
+    const subscription = json(readfile(ARGV[2]));
+    const node = subscription.revision == ARGV[3] ? subscription.nodes[int(ARGV[4])] : null;
+    const config = json(readfile(ARGV[1]));
+    const outbound = relayOutbound(config);
+    if (!node || !outbound)
+        die('Stale subscription or unsupported relay');
+    outbound.server = node.server;
+    outbound.server_port = node.port;
+    outbound.password = node.password;
+    outbound.tls.insecure = false;
+    if (node.sni)
+        outbound.tls.server_name = node.sni;
+    else
+        delete outbound.tls.server_name;
+    if (node.obfs)
+        outbound.obfs = node.obfs;
+    else
+        delete outbound.obfs;
+    printf('%J\n', config);
+} else {
+    die('Unknown subscription command');
+}

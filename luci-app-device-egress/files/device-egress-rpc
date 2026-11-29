@@ -5,6 +5,8 @@ backend=/usr/sbin/device-egress
 leases=/tmp/dhcp.leases
 relay_config=/etc/device-egress/wg-hui/sing-box.json
 relay_service=/etc/init.d/device-egress-hy2-test
+subscriptions=/etc/device-egress/subscriptions
+subscription_tool=/usr/libexec/device-egress-subscription.uc
 
 relay_target() {
     [ -f "$relay_config" ] && [ -x "$relay_service" ] &&
@@ -29,11 +31,9 @@ relay_listening() {
             $1 == "udp" && $4 == endpoint { found=1 } END { exit !found }'
 }
 
-set_relay_target() (
+update_relay() (
+    mode=$1
     json_load "$(cat)" >/dev/null 2>&1 || { result error '请求格式无效'; exit; }
-    json_get_vars current address port
-    valid_ipv4 "$address" && valid_port "$port" ||
-        { result error '请输入落地机的 IPv4 地址和有效的 UDP 端口'; exit; }
     lock /var/lock/device-egress.lock || { result error '无法锁定设备出口'; exit; }
     scratch=
     trap 'if [ -n "$scratch" ]; then rm -f "$scratch/old" "$scratch/new"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
@@ -43,22 +43,39 @@ set_relay_target() (
     read -r listen old_address old_port <<EOF
 $target
 EOF
-    if [ "$current" != "$old_address:$old_port" ]; then
-        result error '转发目标已变更，请刷新页面后重试'
-        exit
+    if [ "$mode" = target ]; then
+        json_get_vars current address port
+        valid_ipv4 "$address" && valid_port "$port" ||
+            { result error '请输入落地机的 IPv4 地址和有效的 UDP 端口'; exit; }
+        if [ "$current" != "$old_address:$old_port" ]; then
+            result error '转发目标已变更，请刷新页面后重试'
+            exit
+        fi
+        if [ "$current" = "$address:$port" ]; then result ok ''; exit; fi
+        set -- /usr/libexec/device-egress-relay.uc "$relay_config" "$address" "$port"
+    else
+        json_get_vars id revision index
+        valid_subscription_id "$id" && valid_subscription_id "$revision" ||
+            { result error '请选择有效订阅节点'; exit; }
+        case "$index" in [0-9]|[0-9][0-9]) ;; *) result error '请选择有效订阅节点'; exit ;; esac
+        [ -f "$subscriptions/$id.json" ] ||
+            { result error '订阅已变更，请刷新后重试'; exit; }
+        set -- "$subscription_tool" apply "$relay_config" "$subscriptions/$id.json" "$revision" "$index"
     fi
-    if [ "$current" = "$address:$port" ]; then result ok ''; exit; fi
 
     was_running=0
     "$relay_service" status >/dev/null 2>&1 && was_running=1
     umask 077
     scratch=$(mktemp -d "${relay_config%/*}/.relay-target.XXXXXX") ||
         { result error '无法创建临时配置'; exit; }
-    if ! cp -p "$relay_config" "$scratch/old" ||
-       ! ucode /usr/libexec/device-egress-relay.uc "$relay_config" "$address" "$port" > "$scratch/new" 2>/dev/null ||
-       ! /usr/bin/sing-box check -c "$scratch/new" >/dev/null 2>&1 ||
-       ! mv "$scratch/new" "$relay_config"; then
-        result error '新配置校验或保存失败'
+    if ! ucode "$@" > "$scratch/new" 2>/dev/null; then
+        result error '配置不受支持或订阅已变更，请刷新后重试'
+        exit
+    fi
+    if cmp -s "$relay_config" "$scratch/new"; then result ok ''; exit; fi
+    if ! /usr/bin/sing-box check -c "$scratch/new" >/dev/null 2>&1 ||
+       ! cp -p "$relay_config" "$scratch/old" || ! mv "$scratch/new" "$relay_config"; then
+        result error '转发配置校验或保存失败'
         exit
     fi
     if [ "$was_running" = 0 ]; then result ok '已保存，启动转发服务后生效'; exit; fi
@@ -380,52 +397,86 @@ apply_binding() {
     esac
 }
 
-report_homeproxy_nodes() {
-    json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; return; }
-    json_get_var previous revision
-    outlets=$("$backend" outlets)
-    revision=$({
-        sha256sum /etc/config/homeproxy /etc/config/device-egress 2>/dev/null
-        printf '%s\n' "$outlets"
-    } | sha256sum | awk '{print $1}')
-    json_init
-    json_add_string revision "$revision"
-    if [ "$previous" = "$revision" ]; then
-        json_dump
-        return
-    fi
+valid_subscription_id() {
+    [ "${#1}" -eq 36 ] &&
+        printf '%s\n' "$1" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$'
+}
 
-    json_add_array nodes
-    for node in $(uci -q -c /etc/config show homeproxy |
-        sed -n 's/^homeproxy\.\([a-zA-Z0-9_]*\)=node$/\1/p'); do
-        json_add_object ''
-        json_add_string id "$node"
-        json_add_string label "$(uci -q -c /etc/config get "homeproxy.$node.label" || echo "$node")"
-        json_add_string type "$(uci -q -c /etc/config get "homeproxy.$node.type")"
-        json_close_object
-    done
-    json_close_array
-    json_add_array links
-    while read -r iface table; do
-        node=$(uci -q -c /etc/config get "device-egress.$iface.homeproxy_node") || continue
-        json_add_object ''
-        json_add_string interface "$iface"
-        json_add_string node "$node"
-        json_close_object
-    done <<EOF
-$outlets
-EOF
-    json_close_array
-    json_dump
+change_subscription() (
+    mode=$1
+    umask 077
+    mkdir -p "$subscriptions" || { result error '无法创建订阅目录'; exit; }
+    lock /var/lock/device-egress-subscriptions.lock ||
+        { result error '无法锁定订阅目录'; exit; }
+    scratch=
+    trap 'if [ -n "$scratch" ]; then rm -f "$scratch/request" "$scratch/url" "$scratch/body" "$scratch/new"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress-subscriptions.lock' EXIT
+    trap 'exit 1' HUP INT TERM
+    scratch=$(mktemp -d "$subscriptions/.update.XXXXXX") ||
+        { result error '无法创建订阅临时文件'; exit; }
+    if ! cat > "$scratch/request" || ! json_load_file "$scratch/request" >/dev/null 2>&1; then
+        result error '请求格式无效'
+        exit
+    fi
+    rm -f "$scratch/request"
+    json_get_vars id revision name url
+    json_cleanup
+    if [ -z "$id" ] && [ "$mode" = save ]; then
+        id=$(cat /proc/sys/kernel/random/uuid)
+    elif ! valid_subscription_id "$id" || ! [ -f "$subscriptions/$id.json" ]; then
+        result error '订阅不存在'
+        exit
+    elif ! ucode "$subscription_tool" check "$subscriptions/$id.json" "$revision" >/dev/null 2>&1; then
+        result error '订阅已变更，请刷新后重试'
+        exit
+    fi
+    file="$subscriptions/$id.json"
+    if [ "$mode" = remove ]; then
+        if rm "$file"; then result ok ''; else result error '无法删除订阅'; fi
+        exit
+    fi
+    if [ -z "$url" ] && [ -f "$file" ]; then
+        url=$(ucode "$subscription_tool" url "$file" 2>/dev/null) || url=
+    fi
+    case "$url" in
+        *[![:graph:]]*|*\"*|*\\*|*\#*) result error '订阅链接格式无效'; exit ;;
+        https://?*) ;;
+        *) result error '请输入 HTTPS 订阅链接'; exit ;;
+    esac
+    if [ -z "$name" ] || [ "${#name}" -gt 120 ] || [ "${#url}" -gt 4096 ]; then
+        result error '订阅名称或链接格式无效'
+        exit
+    fi
+    if ! printf '%s' "$url" > "$scratch/url" ||
+       ! printf 'url = "%s"\n' "$url" |
+            curl -q --config - --proto '=https' --proto-redir '=https' --location --max-redirs 3 \
+                --globoff --fail --silent --connect-timeout 5 --max-time 15 --max-filesize 1048576 \
+                --user-agent 'v2rayN (BFT Local)' \
+                --output "$scratch/body" 2>/dev/null; then
+        result error '无法下载订阅，请检查链接、HTTPS 证书和路由器网络'
+        exit
+    fi
+    revision=$(cat /proc/sys/kernel/random/uuid)
+    if ! ucode "$subscription_tool" save "$scratch/body" "$name" "$revision" "$scratch/url" > "$scratch/new" 2>/dev/null; then
+        result error '订阅中没有受支持的 HY2 节点'
+        exit
+    fi
+    if mv "$scratch/new" "$file"; then result ok ''; else result error '无法保存订阅'; fi
+)
+
+report_subscriptions() {
+    ucode "$subscription_tool" list "$subscriptions" "$relay_config" 2>/dev/null
 }
 
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"homeproxyNodes":{"revision":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
+    list:) printf '%s\n' '{"status":{},"subscriptions":{},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
-    call:homeproxyNodes) report_homeproxy_nodes ;;
+    call:subscriptions) report_subscriptions ;;
+    call:saveSubscription) change_subscription save ;;
+    call:removeSubscription) change_subscription remove ;;
+    call:useSubscriptionNode) update_relay node ;;
     call:bind) apply_binding ;;
     call:setPeerKey) replace_public_key ;;
-    call:setRelayTarget) set_relay_target ;;
+    call:setRelayTarget) update_relay target ;;
     call:rotateLocalKey) rotate_local_key ;;
     call:unbind)
         json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; exit; }

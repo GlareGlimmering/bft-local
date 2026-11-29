@@ -3,12 +3,12 @@
     "description": "View and manage device egress bindings",
     "read": {
       "ubus": {
-        "luci.device-egress": ["status", "homeproxyNodes"]
+        "luci.device-egress": ["status", "subscriptions"]
       }
     },
     "write": {
       "ubus": {
-        "luci.device-egress": ["bind", "unbind", "setPeerKey", "setRelayTarget", "rotateLocalKey"]
+        "luci.device-egress": ["bind", "unbind", "setPeerKey", "setRelayTarget", "rotateLocalKey", "saveSubscription", "removeSubscription", "useSubscriptionNode"]
       }
     }
   }

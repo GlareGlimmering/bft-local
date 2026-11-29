@@ -3,13 +3,29 @@
 'require rpc';
 'require dom';
 'require ui';
-'require poll';
 
 const readStatus = rpc.declare({ object: 'luci.device-egress', method: 'status', reject: true });
-const readHomeProxy = rpc.declare({
+const readSubscriptions = rpc.declare({
 	object: 'luci.device-egress',
-	method: 'homeproxyNodes',
-	params: ['revision'],
+	method: 'subscriptions',
+	reject: true
+});
+const saveSubscription = rpc.declare({
+	object: 'luci.device-egress',
+	method: 'saveSubscription',
+	params: ['id', 'revision', 'name', 'url'],
+	reject: true
+});
+const removeSubscription = rpc.declare({
+	object: 'luci.device-egress',
+	method: 'removeSubscription',
+	params: ['id', 'revision'],
+	reject: true
+});
+const useSubscriptionNode = rpc.declare({
+	object: 'luci.device-egress',
+	method: 'useSubscriptionNode',
+	params: ['id', 'revision', 'index'],
 	reject: true
 });
 const bindDevice = rpc.declare({
@@ -54,52 +70,42 @@ function deviceLabel(device) {
 
 return view.extend({
 	load: function() {
-		return Promise.all([readStatus(), readHomeProxy('').catch(() => ({}))]);
+		return Promise.all([readStatus(), readSubscriptions()]);
 	},
 
-	render: function([state, homeproxyNodes]) {
+	render: function([state, library]) {
 		const body = E('div');
-		const nodeList = E('div');
 		let drafts = [];
 		let stateOutlets = [];
+		let relayListen;
+		const activeNode = () => (library.subscriptions || []).flatMap(item => item.nodes).find(node => node.active);
 		const syncNodeChoices = () => {
-			const nodes = homeproxyNodes.nodes || [];
-			const links = homeproxyNodes.links || [];
+			const node = activeNode();
 			const choices = stateOutlets.map(item => {
-				const link = links.find(entry => entry.interface === item.interface);
-				const node = link && nodes.find(entry => entry.id === link.node);
-				const name = node ? node.label + ' · ' + item.interface : item.interface;
+				const name = node && Number(item.relay_listen) === relayListen
+					? node.label + ' · ' + item.interface : item.interface;
 				return { value: item.interface, label: name + (item.up ? '' : '（未启动）') };
 			});
-			for (const node of nodes) {
-				if (!links.some(link => link.node === node.id && choices.some(choice => choice.value === link.interface)))
-					choices.push({ value: 'hp:' + node.id, label: node.label + '（未关联 WG 出口）', disabled: true });
-			}
 			for (const outlet of body.querySelectorAll('.device-egress-outlet')) {
 				const previous = outlet.value || outlet.dataset.initial;
 				dom.content(outlet, [
 					E('option', { value: '' }, ['选择出站']),
-					...choices.map(choice => E('option', { value: choice.value, disabled: choice.disabled || null }, [choice.label]))
+					...choices.map(choice => E('option', { value: choice.value }, [choice.label]))
 				]);
 				outlet.value = stateOutlets.some(item => item.interface === previous) ? previous : '';
 				delete outlet.dataset.initial;
 			}
-			dom.content(nodeList, nodes.length
-				? nodes.map(node => E('div', {}, [node.label + (node.type ? ' · ' + node.type : '')]))
-				: E('span', {}, ['未读取到已保存的节点']));
 		};
 		const renderIntoBody = next => {
 			dom.content(body, renderStatus(next));
 			syncNodeChoices();
 		};
-		this.updateHomeProxy = () => readHomeProxy(homeproxyNodes.revision || '').then(next => {
-			if (next.nodes) {
-				homeproxyNodes = next;
-				syncNodeChoices();
-			}
-		}).catch(() => {});
 		let busy = false;
-		const refresh = () => readStatus().then(renderIntoBody).then(this.updateHomeProxy);
+		const refresh = async () => {
+			const [next, subscriptions] = await Promise.all([readStatus(), readSubscriptions()]);
+			library = subscriptions;
+			renderIntoBody(next);
+		};
 		const run = async (button, action) => {
 			if (busy)
 				return;
@@ -122,6 +128,75 @@ return view.extend({
 				busy = false;
 				button.disabled = false;
 			}
+		};
+		const editSubscription = (source) => {
+			const name = E('input', { class: 'cbi-input-text', value: source?.name || '', maxlength: 120 });
+			const url = E('input', {
+				class: 'cbi-input-text', type: 'password', autocomplete: 'off', spellcheck: 'false', maxlength: 4096,
+				placeholder: source ? '留空沿用已保存的链接' : 'https://'
+			});
+			const error = E('p', { class: 'alert-message warning', role: 'alert', hidden: true });
+			ui.showModal(source ? '编辑订阅' : '新增订阅', [
+				E('div', { class: 'bft-fields' }, [
+					E('label', { class: 'bft-field' }, [E('span', {}, ['名称']), name]),
+					E('label', { class: 'bft-field' }, [E('span', {}, ['HTTPS 订阅链接']), url])
+				]),
+				error,
+				E('div', { class: 'bft-actions' }, [
+					E('button', { type: 'button', class: 'btn cbi-button', click: () => ui.hideModal() }, ['取消']),
+					E('button', {
+						type: 'button', class: 'btn cbi-button cbi-button-positive',
+						click: event => run(event.currentTarget, async () => {
+							const result = await saveSubscription(source?.id || '', source?.revision || '',
+								name.value.trim(), url.value.trim());
+							if (result.result === 'ok')
+								ui.hideModal();
+							else {
+								error.textContent = result.message;
+								error.hidden = false;
+							}
+						})
+					}, ['保存并拉取'])
+				])
+			]);
+		};
+		const renderSubscriptions = (data, writable) => {
+			const subscriptions = library.subscriptions || [];
+			const canActivate = library.relay_editable && data.relay &&
+				stateOutlets.some(item => Number(item.relay_listen) === relayListen);
+			return E('div', { class: 'cbi-section' }, [
+				E('h3', {}, ['BFT Local 订阅']),
+				E('p', {}, ['拉取后可选择 HY2 节点作为共享转发的中转。更新订阅只刷新节点列表。']),
+				...(!canActivate ? [E('p', { class: 'bft-hint' }, ['配置独立的回环 UDP 转发与 WireGuard 出口后，可以启用订阅节点。'])] : []),
+				...subscriptions.map(source => detail(source.name, E('div', {}, [
+					...source.nodes.map((node, index) => E('div', {}, [
+						E('span', {}, [node.label + (node.active && canActivate ? ' · 使用中' : '')]),
+						...(writable && canActivate && !node.active ? [E('button', {
+							type: 'button', class: 'btn cbi-button',
+							click: event => {
+								if (window.confirm('使用此节点会重启共享转发，绑定到该出口的设备会短暂断开。继续？'))
+									run(event.currentTarget, () => useSubscriptionNode(source.id, source.revision, String(index)));
+							}
+						}, ['用于当前出站'])] : [])
+					])),
+					...(writable ? [E('div', {}, [
+						E('button', { type: 'button', class: 'btn cbi-button', click: () => editSubscription(source) }, ['编辑']),
+						E('button', {
+							type: 'button', class: 'btn cbi-button',
+							click: event => run(event.currentTarget, () => saveSubscription(source.id, source.revision, source.name, ''))
+						}, ['更新节点']),
+						E('button', {
+							type: 'button', class: 'btn cbi-button cbi-button-negative',
+							click: event => {
+								if (window.confirm('删除此订阅及缓存节点？当前转发配置会保留。'))
+									run(event.currentTarget, () => removeSubscription(source.id, source.revision));
+							}
+						}, ['删除'])
+					])] : [])
+				]))),
+				...(writable ? [E('button', { type: 'button', class: 'btn cbi-button',
+					click: () => editSubscription(null) }, ['新增订阅'])] : [])
+			]);
 		};
 		const renderKeys = (outlet, writable) => {
 			const rows = [
@@ -215,6 +290,7 @@ return view.extend({
 			const bindings = data.bindings || [];
 			const outlets = data.outlets || [];
 			stateOutlets = outlets;
+			relayListen = data.relay?.listen;
 			const devices = data.devices || [];
 			const writable = L.hasViewPermission();
 			const homeproxy = { running: '运行中', stopped: '已停止', absent: '未安装' }[data.homeproxy] || '未知';
@@ -387,10 +463,10 @@ return view.extend({
 				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['出口状态']),
 					detail('HomeProxy', homeproxy + ' · singtun0 ' + (data.homeproxy_tun ? '已启动' : '未启动')),
-					detail('HomeProxy 出站节点', nodeList),
-					E('p', {}, ['已关联 WG 的 HomeProxy 节点可按名称选择。其他节点需先准备对应的 WG 出口。']),
+					detail('共享出站中转', activeNode()?.label || '现有独立转发配置'),
 					E('button', { type: 'button', class: 'btn cbi-button', click: event => run(event.currentTarget, () => null) }, ['刷新'])
 				]),
+				renderSubscriptions(data, writable),
 				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['本机 WireGuard 公钥']),
 					...outlets.map(item => renderKeys(item, writable))
@@ -413,7 +489,6 @@ return view.extend({
 			];
 		};
 		renderIntoBody(state);
-		poll.add(this.updateHomeProxy, 5);
 		const asset = name => L.resource('view/device-egress/' + name);
 		const favicon = E('link', { rel: 'icon', type: 'image/svg+xml', href: asset('favicon.svg') });
 		document.head.append(favicon);
