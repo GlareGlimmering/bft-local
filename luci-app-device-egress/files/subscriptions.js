@@ -138,7 +138,7 @@ return view.extend({
 					alert('已更新 ' + (targets.length - failures.length) + ' 条订阅。', 'info');
 			};
 			const renderSource = source => E('div', { class: 'bft-subscription-row' }, [
-				E('strong', {}, [source.name]),
+				E('strong', { class: 'bft-subscription-name' }, [source.name]),
 				...(draft?.id === source.id ? [renderEditor()] : [
 					E('div', { class: 'bft-subscription-url' }, [source.url]),
 					E('div', { class: 'bft-subscription-controls' }, [
@@ -178,16 +178,24 @@ return view.extend({
 				return E('section', { class: 'cbi-section' }, [
 					E('h3', {}, ['更新方式']),
 					E('div', { class: 'bft-update-options' }, [
-						E('label', {}, [auto, ' 自动更新订阅']),
-						hourField,
-						E('label', {}, [via, ' 使用代理更新订阅']),
-						proxyField,
-						E('label', { class: 'bft-field' }, [E('span', {}, ['User-Agent']), agent]),
-						button('保存更新设置', () => settled(async () => {
-							await requireOK(saveOptions(auto.checked ? '1' : '0', hour.value,
-								via.checked ? '1' : '0', proxy.value.trim(), agent.value.trim()));
-							alert('更新设置已保存。', 'info');
-						}), 'save')
+						E('div', { class: 'bft-update-column' }, [
+							E('label', { class: 'bft-setting-toggle' }, [auto, '自动更新订阅']),
+							hourField
+						]),
+						E('div', { class: 'bft-update-column' }, [
+							E('label', { class: 'bft-setting-toggle' }, [via, '使用代理更新订阅']),
+							proxyField
+						]),
+						E('div', { class: 'bft-update-column' }, [
+							E('label', { class: 'bft-field' }, [E('span', {}, ['User-Agent']), agent])
+						]),
+						E('div', { class: 'bft-subscription-toolbar' }, [
+							button('保存更新设置', () => settled(async () => {
+								await requireOK(saveOptions(auto.checked ? '1' : '0', hour.value,
+									via.checked ? '1' : '0', proxy.value.trim(), agent.value.trim()));
+								alert('更新设置已保存。', 'info');
+							}), 'save')
+						])
 					])
 				]);
 			};
@@ -255,14 +263,17 @@ return view.extend({
 			const settingsPane = settings ? E('div', { role: 'tabpanel', id: 'bft-tab-settings' }, [
 				E('section', { class: 'cbi-section' }, [
 					E('h3', {}, ['订阅设置']),
-					...sources.map(renderSource),
-					...(draft?.id === '' ? [renderEditor()] : []),
-					E('div', { class: 'bft-subscription-controls' }, [
-						button('新增订阅', () => {
-							draft = { id: '', revision: '', name: '', url: '' };
-							updateView();
-						}, 'add', !!draft),
-						button('更新全部订阅', () => settled(() => updateSources(sources)), 'apply', !!draft || !sources.length)
+					E('div', { class: 'bft-subscription-list' }, [
+						...sources.map(renderSource),
+						...(draft?.id === '' ? [renderEditor()] : []),
+						...(sources.length || draft ? [] : [E('p', {}, ['当前没有订阅。'])]),
+						E('div', { class: 'bft-subscription-controls bft-subscription-toolbar' }, [
+							button('新增订阅', () => {
+								draft = { id: '', revision: '', name: '', url: '' };
+								updateView();
+							}, 'add', !!draft),
+							button('更新全部订阅', () => settled(() => updateSources(sources)), 'apply', !!draft || !sources.length)
+						])
 					])
 				]), optionsForm()
 			]) : null;
@@ -338,7 +349,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v17.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v18.css') }),
 			E('h2', { class: 'bft-brand' }, [
 				E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 订阅管理'
 			]), body

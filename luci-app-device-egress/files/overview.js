@@ -61,26 +61,19 @@ return view.extend({
 		let stateOutlets = [];
 		let relayListen;
 		const activeNode = () => (library.subscriptions || []).flatMap(item => item.nodes).find(node => node.active);
-		const syncNodeChoices = () => {
+		const outletChoices = () => {
 			const node = activeNode();
-			const choices = stateOutlets.map(item => {
-				const name = node && Number(item.relay_listen) === relayListen
-					? node.label + ' · ' + item.interface : item.interface;
-				return { value: item.interface, label: name + (item.up ? '' : '（未启动）') };
-			});
-			for (const outlet of body.querySelectorAll('.device-egress-outlet')) {
-				const previous = outlet.value || outlet.dataset.initial;
-				dom.content(outlet, [
-					E('option', { value: '' }, ['选择出站']),
-					...choices.map(choice => E('option', { value: choice.value }, [choice.label]))
-				]);
-				outlet.value = stateOutlets.some(item => item.interface === previous) ? previous : '';
-				delete outlet.dataset.initial;
-			}
+			return [
+				E('option', { value: '' }, ['选择出站']),
+				...stateOutlets.map(item => {
+					const name = node && Number(item.relay_listen) === relayListen
+						? node.label + ' · ' + item.interface : item.interface;
+					return E('option', { value: item.interface }, [name + (item.up ? '' : '（未启动）')]);
+				})
+			];
 		};
 		const renderIntoBody = next => {
 			dom.content(body, renderStatus(next));
-			syncNodeChoices();
 		};
 		let busy = false;
 		const refresh = async () => {
@@ -229,7 +222,8 @@ return view.extend({
 					]))
 				]);
 				selector.value = draft.ip;
-				const outlet = E('select', { class: 'cbi-input-select device-egress-outlet', 'data-initial': draft.outlet });
+				const outlet = E('select', { class: 'cbi-input-select' }, outletChoices());
+				outlet.value = draft.outlet;
 				const profile = E('div', { class: 'bft-fields' });
 				const selectedOutlet = () => outlets.find(item => item.interface === draft.outlet);
 				const updateProfile = () => dom.content(profile, profileFields(draft, selectedOutlet(), data.relay, true));
@@ -243,7 +237,6 @@ return view.extend({
 				updateProfile();
 				const dns = E('input', { type: 'text', value: draft.dns, class: 'cbi-input-text', maxlength: 15 });
 				const error = E('p', { class: 'alert-message warning', role: 'alert', hidden: true });
-				const dialog = E('dialog', { class: 'bft-editor', 'aria-labelledby': 'device-egress-editor-title' });
 				const save = event => {
 					const device = candidates.find(candidate => candidate.ip === selector.value);
 					draft.ip = selector.value;
@@ -266,7 +259,7 @@ return view.extend({
 								if (result.result !== 'ok' && result.result !== 'pending')
 									throw new Error(result.message);
 							});
-							dialog.close();
+							ui.hideModal();
 							return result;
 						});
 						return;
@@ -275,29 +268,24 @@ return view.extend({
 						drafts[index] = draft;
 					else
 						drafts.push(draft);
-					dialog.close();
+					ui.hideModal();
 					renderIntoBody(data);
 				};
-				dom.content(dialog, [
-					E('h3', { id: 'device-egress-editor-title' }, [original || binding ? '编辑规则' : '新增规则']),
+				ui.showModal(original || binding ? '编辑规则' : '新增规则', [
 					E('div', { class: 'bft-fields' }, [
 						E('label', { class: 'bft-field' }, [E('span', {}, ['设备']), selector]),
 						E('label', { class: 'bft-field' }, [E('span', {}, ['出站']), outlet]),
 						E('label', { class: 'bft-field' }, [E('span', {}, ['隧道内 DNS']), dns])
 					]),
-					E('h4', {}, ['落地参数']),
+					E('h5', { class: 'bft-editor-section' }, ['落地参数']),
 					profile,
 					error,
-					E('div', { class: 'bft-actions' }, [
-						E('button', { type: 'button', class: 'btn cbi-button', click: () => dialog.close() }, ['取消']),
+					E('div', { class: 'right bft-actions' }, [
+						E('button', { type: 'button', class: 'btn cbi-button', click: () => ui.hideModal() }, ['取消']),
 						E('button', { type: 'button', class: 'btn cbi-button cbi-button-positive',
 							disabled: binding && data.offload || null, click: save }, [binding ? '保存' : '保存草稿'])
 					])
-				]);
-				dialog.addEventListener('close', () => dialog.remove());
-				body.append(dialog);
-				syncNodeChoices();
-				dialog.showModal();
+				], 'bft-modal');
 			};
 			const bindingTable = E('div', { class: 'table cbi-section-table' }, [
 				E('div', { class: 'tr table-titles' }, ['本地 IP', 'MAC', '出站', ...(writable ? ['操作'] : [])]
@@ -422,7 +410,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v17.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v18.css') }),
 			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},
