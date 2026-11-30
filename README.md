@@ -13,7 +13,16 @@ BFT Local is the ImmortalWrt component of Better Fingerprint Transmission. It as
 
 ## Installation
 
-Use an ImmortalWrt system with `opkg`. The current development branch contains `device-egress 0.1.0-10` and `luci-app-device-egress 0.1.0-22`. Build both packages for your firmware to use the features described here.
+On an ImmortalWrt router with `opkg`, run the installer as root. It downloads and verifies both packages before installing them. The packages use the firmware's package feeds for dependencies.
+
+```sh
+wget -O /tmp/bft-local-install.sh https://raw.githubusercontent.com/GlareGlimmering/bft-local/codex/local-plugin/install.sh &&
+sh /tmp/bft-local-install.sh
+```
+
+### Build from source
+
+The current development branch contains `device-egress 0.1.0-10` and `luci-app-device-egress 0.1.0-22`.
 
 Copy the two package directories into `package/` in the ImmortalWrt SDK for your firmware. Select both packages and build them:
 
