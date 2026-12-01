@@ -1,0 +1,25 @@
+#!/bin/sh
+set -eu
+
+if [ "$#" -ne 1 ] || [ "$1" != uninstall ]; then
+    echo 'Usage: bftexit uninstall' >&2
+    exit 2
+fi
+[ "$(id -u)" -eq 0 ] || { echo 'Run this command as root.' >&2; exit 1; }
+
+echo 'This removes BFT Exit from this router and clears its device bindings.'
+echo 'Unbound devices will use their usual routing. Saved keys and subscriptions are kept.'
+printf 'Type UNINSTALL to continue: '
+if ! IFS= read -r answer || [ "$answer" != UNINSTALL ]; then
+    echo 'Uninstall cancelled.'
+    exit 0
+fi
+
+if [ -x /etc/init.d/device-egress ]; then
+    /usr/sbin/device-egress unbind --all
+    /etc/init.d/device-egress stop
+    /etc/init.d/device-egress disable
+fi
+opkg remove luci-app-device-egress
+opkg remove device-egress
+echo 'BFT Exit uninstalled.'

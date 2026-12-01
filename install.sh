@@ -6,7 +6,7 @@ command -v opkg >/dev/null || { echo "This installer requires ImmortalWrt with o
 
 base=https://raw.githubusercontent.com/GlareGlimmering/bft-local/codex/local-plugin/packages
 work=$(mktemp -d)
-trap 'rm -f -- "$work/device-egress_0.1.0-10_all.ipk" "$work/luci-app-device-egress_0.1.0-23_all.ipk"; rmdir "$work"' EXIT
+trap 'rm -f -- "$work/device-egress_0.1.0-10_all.ipk" "$work/luci-app-device-egress_0.1.0-24_all.ipk"; rmdir "$work"' EXIT
 cd "$work"
 download() {
     for delay in 1 2 4; do
@@ -18,15 +18,15 @@ download() {
 }
 
 download device-egress_0.1.0-10_all.ipk
-download luci-app-device-egress_0.1.0-23_all.ipk
+download luci-app-device-egress_0.1.0-24_all.ipk
 sha256sum -c <<'SUMS'
 8869543833007b0663483345b9a3d07176be8e6f58e0371689c022386e46395d  device-egress_0.1.0-10_all.ipk
-14632f08d1eab205680d5f108415673ca8b9bf033fc0f88657f762b78efa3389  luci-app-device-egress_0.1.0-23_all.ipk
+7810dd384ac813a7466c4319b4e6a605f4ef686549f50487d5b8230dd2e55f37  luci-app-device-egress_0.1.0-24_all.ipk
 SUMS
 opkg update
-opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_0.1.0-23_all.ipk
+opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_0.1.0-24_all.ipk
 fw4 check
 fw4 reload
 /etc/init.d/device-egress enable
-echo "BFT Local installed. Open Services > Device Egress in LuCI."
+echo "BFT Exit installed. Open Services > BFT Exit in LuCI."
 echo "Before applying a device binding, disable software and hardware flow offloading."

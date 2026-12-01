@@ -349,9 +349,9 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v23.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v24.css') }),
 			E('h2', { class: 'bft-brand' }, [
-				E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 订阅管理'
+				E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Exit · 订阅管理'
 			]), body
 		]);
 	},
