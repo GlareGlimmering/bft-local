@@ -36,6 +36,7 @@ const rotateLocalKey = rpc.declare({
 	params: ['outlet', 'current'],
 	reject: true
 });
+const initializeLocalKey = rpc.declare({ object: 'luci.device-egress', method: 'initializeLocalKey', reject: true });
 
 function detail(label, value) {
 	return E('div', { class: 'cbi-value' }, [
@@ -106,7 +107,7 @@ return view.extend({
 		};
 		const renderKeys = (outlet, writable) => {
 			const key = E('input', { type: 'text', class: 'cbi-input-text',
-				value: outlet.public_key || '', placeholder: '未找到接口密钥', readonly: true, spellcheck: 'false',
+				value: outlet.public_key || '', placeholder: '尚未配置公钥', readonly: true, spellcheck: 'false',
 				'aria-label': '本机 WireGuard 公钥' });
 			const copy = E('button', {
 				type: 'button', class: 'btn cbi-button', disabled: !outlet.public_key || null,
@@ -389,7 +390,13 @@ return view.extend({
 			return [
 				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['本机 WireGuard 公钥']),
-					...outlets.map(item => renderKeys(item, writable))
+					...outlets.map(item => renderKeys(item, writable)),
+					...(!outlets.some(item => item.interface === 'wg_egress' && item.public_key) ? [
+						E('p', {}, ['首次使用时，先初始化本机 WireGuard 密钥。私钥保存在路由器上。']),
+						...(writable ? [E('button', { type: 'button', class: 'btn cbi-button',
+							click: event => run(event.currentTarget, initializeLocalKey) }, ['初始化 WireGuard'])] : [])
+					] : []),
+					...(!data.relay ? [E('p', {}, ['将本机公钥添加到 BFT Exit 的 Peer，再配置 WireGuard 接口和本机 UDP 转发。'])] : [])
 				]),
 				E('div', { class: 'cbi-section' }, [
 					E('h3', {}, ['局域网设备']),
@@ -414,7 +421,7 @@ return view.extend({
 		document.head.append(favicon);
 		this.removeFavicon = () => favicon.remove();
 		return E('div', { class: 'cbi-map' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v22.css') }),
+			E('link', { rel: 'stylesheet', href: asset('editor-v23.css') }),
 			E('h2', { class: 'bft-brand' }, [E('img', { src: asset('logo.svg'), alt: '', width: 38, height: 38 }), 'BFT Local · 设备出口']),
 			E('p', {}, ['建立绑定后，设备的外网流量由路由器优先送入指定的 WG 出口，优先于 HomeProxy 和 LAN → WAN 直连。WG 不可用时外网断开，无自动回退。当前只支持 IPv4 外网转发。']), body]);
 	},

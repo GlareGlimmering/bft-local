@@ -22,7 +22,7 @@ sh /tmp/bft-local-install.sh
 
 ### Build from source
 
-The current development branch contains `device-egress 0.1.0-10` and `luci-app-device-egress 0.1.0-22`.
+The current development branch contains `device-egress 0.1.0-10` and `luci-app-device-egress 0.1.0-23`.
 
 Copy the two package directories into `package/` in the ImmortalWrt SDK for your firmware. Select both packages and build them:
 
@@ -34,14 +34,14 @@ make package/device-egress/compile package/luci-app-device-egress/compile V=s
 Copy both packages to the router and install them as root from the same directory:
 
 ```sh
-opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_0.1.0-22_all.ipk
+opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_0.1.0-23_all.ipk
 ```
 
 ## Setup
 
 The menu names below are English translations of the current interface.
 
-1. Reserve a DHCP address for the test device and disable software and hardware flow offloading. Follow the [backend setup guide](device-egress/README.md) to configure a persistent WireGuard interface and a separate local UDP forwarding service. Enable both at boot. The packages manage device bindings and require the tunnel and forwarding service to be configured first.
+1. In LuCI, open **Services → Device Egress** and select **Initialize WireGuard** to generate the router key. Existing keys are reused. The private key stays at `/etc/device-egress/wg-hui/private.key` on a fresh router. Use that same key when configuring the WireGuard interface. Reserve a DHCP address for the test device and disable software and hardware flow offloading. Follow the [backend setup guide](device-egress/README.md) to configure a persistent WireGuard interface and a separate local UDP forwarding service. Enable both at boot. The packages manage device bindings and require the tunnel and forwarding service to be configured first.
 2. Register the local WireGuard public key and the device's source IPv4 `/32` in BFT Exit. Use the same BFT Exit address and UDP port in the local and relay configurations.
 3. In LuCI, open **Services → Device Egress**. To use an HTTPS subscription, add and update it under **Subscriptions**, then select a node for the configured forwarding service.
 4. Add a rule with the device, egress, and DNS resolver. Save the draft and apply the pending rules. Check the WireGuard handshake and start a new connection from the test device.

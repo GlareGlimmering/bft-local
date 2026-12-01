@@ -206,6 +206,32 @@ replace_public_key() (
     fi
 )
 
+initialize_local_key() (
+    lock /var/lock/device-egress.lock || { result error '无法锁定设备出口'; exit; }
+    scratch=
+    trap '[ -z "$scratch" ] || rm -f "$scratch"; lock -u /var/lock/device-egress.lock' EXIT
+    trap 'exit 1' HUP INT TERM
+    file=${relay_config%/*}/private.key
+    if key_format "$(wg show wg_egress public-key 2>/dev/null)" ||
+       key_format "$(uci -q get network.wg_egress.private_key | wg pubkey 2>/dev/null)" ||
+       { [ -f "$file" ] && key_format "$(wg pubkey 2>/dev/null < "$file")"; }; then
+        result ok '已保留现有密钥'
+        exit
+    fi
+    if [ -e "$file" ] || [ -L "$file" ] || ip link show dev wg_egress >/dev/null 2>&1 ||
+       uci -q get network.wg_egress >/dev/null; then
+        result error '发现已有接口或密钥文件，但无法读取有效公钥。请检查已有配置。'
+        exit
+    fi
+    umask 077
+    if ! mkdir -p "${file%/*}" || ! scratch=$(mktemp "${file%/*}/.private.XXXXXX") ||
+       ! wg genkey > "$scratch" || ! ln "$scratch" "$file"; then
+        result error '无法生成并保存 WireGuard 密钥'
+        exit
+    fi
+    result ok '本机公钥已生成'
+)
+
 rotate_local_key() (
     json_load "$(cat)" >/dev/null 2>&1 || { result error '请求格式无效'; exit; }
     json_get_vars outlet current
@@ -614,7 +640,7 @@ change_subscription() (
 )
 
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
+    list:) printf '%s\n' '{"status":{},"initializeLocalKey":{},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
     schedule:) subscription_schedule ;;
     call:updateOptions) update_options ;;
@@ -631,6 +657,7 @@ case "${1:-}:${2:-}" in
     call:setPeerKey) replace_public_key ;;
     call:setRelayTarget) update_relay target ;;
     call:rotateLocalKey) rotate_local_key ;;
+    call:initializeLocalKey) initialize_local_key ;;
     call:unbind)
         json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; exit; }
         json_get_var ip ip

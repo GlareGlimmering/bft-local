@@ -14,7 +14,7 @@
     "order": 10,
     "action": {
       "type": "view",
-      "path": "device-egress/overview-v22"
+      "path": "device-egress/overview-v23"
     }
   },
   "admin/services/device-egress/subscriptions": {
@@ -22,7 +22,7 @@
     "order": 20,
     "action": {
       "type": "view",
-      "path": "device-egress/subscriptions-v22"
+      "path": "device-egress/subscriptions-v23"
     }
   }
 }
