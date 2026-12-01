@@ -20,6 +20,9 @@ if [ -x /etc/init.d/device-egress ]; then
     /etc/init.d/device-egress stop
     /etc/init.d/device-egress disable
 fi
+if opkg list-installed bftexit | grep -q '^bftexit - '; then
+    opkg remove bftexit
+fi
 opkg remove luci-app-device-egress
 opkg remove device-egress
 echo 'BFT Exit uninstalled.'

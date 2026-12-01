@@ -22,7 +22,9 @@ sh /tmp/bft-local-install.sh
 
 ### Build from source
 
-The current development branch contains `device-egress 0.1.0-10` and `luci-app-device-egress 0.1.0-24`.
+After installation, search for `bftexit` under **System → Software → Installed**. The experimental packages are distributed by the installer.
+
+The current development branch contains `device-egress 0.1.0-10`, `luci-app-device-egress 0.1.0-25`, and `bftexit 0.1.0-25`.
 
 Copy the two package directories into `package/` in the ImmortalWrt SDK for your firmware. Select both packages and build them:
 
@@ -34,7 +36,7 @@ make package/device-egress/compile package/luci-app-device-egress/compile V=s
 Copy both packages to the router and install them as root from the same directory:
 
 ```sh
-opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_0.1.0-24_all.ipk
+opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_0.1.0-25_all.ipk ./bftexit_0.1.0-25_all.ipk
 ```
 
 ## Setup
@@ -50,7 +52,7 @@ See the [LuCI guide](luci-app-device-egress/README.md) for more detail.
 
 ## Uninstall
 
-Run `bftexit uninstall` as root on the router and type `UNINSTALL`. The command removes both packages and clears device bindings. Saved keys and subscriptions are kept for reinstall.
+Run `bftexit uninstall` as root on the router and type `UNINSTALL`. The command removes the BFT Exit packages and clears device bindings. Saved keys and subscriptions are kept for reinstall.
 
 ## Roadmap
 

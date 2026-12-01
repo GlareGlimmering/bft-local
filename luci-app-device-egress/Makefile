@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-device-egress
 PKG_VERSION:=0.1.0
-PKG_RELEASE:=24
+PKG_RELEASE:=25
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -10,10 +10,24 @@ define Package/luci-app-device-egress
   SECTION:=luci
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
-  TITLE:=Device egress management
+  TITLE:=BFT Exit LuCI interface
   DEPENDS:=+device-egress +luci-base +rpcd +jshn +ucode +ucode-mod-fs +ucode-mod-digest +curl +ca-bundle
   EXTRA_DEPENDS:=device-egress (>= 0.1.0-10)
   PKGARCH:=all
+endef
+
+define Package/bftexit
+  SECTION:=luci
+  CATEGORY:=LuCI
+  SUBMENU:=3. Applications
+  TITLE:=BFT Exit for ImmortalWrt
+  DEPENDS:=+luci-app-device-egress
+  EXTRA_DEPENDS:=luci-app-device-egress (>= 0.1.0-25)
+  PKGARCH:=all
+endef
+
+define Package/bftexit/install
+	true
 endef
 
 define Build/Compile
@@ -58,3 +72,4 @@ rm -f /tmp/luci-indexcache.*
 endef
 
 $(eval $(call BuildPackage,luci-app-device-egress))
+$(eval $(call BuildPackage,bftexit))
