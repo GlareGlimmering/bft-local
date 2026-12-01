@@ -13,11 +13,12 @@ BFT Exit for ImmortalWrt is the ImmortalWrt component of Better Fingerprint Tran
 
 ## Installation
 
-On an ImmortalWrt router with `opkg`, run the installer as root. It downloads and verifies both packages before installing them. The packages use the firmware's package feeds for dependencies.
+Download the [installation bundle](packages/bftexit-install-0.1.0-25.tar.gz) on a computer and copy it to `/tmp/` on the router via SCP. Run the following as root on an ImmortalWrt router with `opkg`. The bundle verifies and installs all three BFT packages. The router uses its firmware package feeds for system dependencies.
 
 ```sh
-wget -O /tmp/bft-local-install.sh https://raw.githubusercontent.com/GlareGlimmering/bft-local/codex/local-plugin/install.sh &&
-sh /tmp/bft-local-install.sh
+work=$(mktemp -d) &&
+tar -xzf /tmp/bftexit-install-0.1.0-25.tar.gz -C "$work" &&
+sh "$work/install.sh"
 ```
 
 ### Build from source
