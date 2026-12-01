@@ -13,11 +13,11 @@ BFT Exit for ImmortalWrt is the ImmortalWrt component of Better Fingerprint Tran
 
 ## Installation
 
-Download the [installation bundle](packages/bftexit-install-0.1.0-25.tar.gz) on a computer and copy it to `/tmp/` on the router via SCP. Run the following as root on an ImmortalWrt router with `opkg`. The bundle verifies and installs all three BFT packages. The router uses its firmware package feeds for system dependencies.
+Download the [installation bundle](packages/bftexit-install-0.1.0-26.tar.gz) on a computer and copy it to `/tmp/` on the router via SCP. Run the following as root on an ImmortalWrt router with `opkg`. The bundle verifies and installs all three BFT packages. The router uses its firmware package feeds for system dependencies.
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-0.1.0-25.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-0.1.0-26.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
@@ -25,7 +25,7 @@ sh "$work/install.sh"
 
 After installation, search for `bftexit` under **System → Software → Installed**. The experimental packages are distributed by the installer.
 
-The current development branch contains `device-egress 0.1.0-10`, `luci-app-device-egress 0.1.0-25`, and `bftexit 0.1.0-25`.
+The current development branch contains `device-egress 0.1.0-10`, `luci-app-device-egress 0.1.0-26`, and `bftexit 0.1.0-26`.
 
 Copy the two package directories into `package/` in the ImmortalWrt SDK for your firmware. Select both packages and build them:
 
@@ -37,7 +37,7 @@ make package/device-egress/compile package/luci-app-device-egress/compile V=s
 Copy both packages to the router and install them as root from the same directory:
 
 ```sh
-opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_0.1.0-25_all.ipk ./bftexit_0.1.0-25_all.ipk
+opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_0.1.0-26_all.ipk ./bftexit_0.1.0-26_all.ipk
 ```
 
 ## Setup

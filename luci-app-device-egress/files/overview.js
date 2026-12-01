@@ -148,15 +148,15 @@ return view.extend({
 		};
 		const profileFields = (draft, outlet, relay, writable, existing) => {
 			const managed = relay && Number(outlet?.relay_listen) === relay.listen;
-			const input = (label, field, initial, enabled, attributes) => E('label', { class: 'bft-field' }, [
+			const input = (label, field, initial, attributes) => E('label', { class: 'bft-field' }, [
 				E('span', {}, [label]),
 				E('input', {
 					class: 'cbi-input-text', value: draft[field] ?? (existing ? initial : '') ?? '',
 					autocomplete: 'off',
-					readonly: !(writable && enabled) || null, ...attributes,
+					...(writable && outlet ? {} : { readonly: true }), ...attributes,
 					input: event => {
 						const value = event.target.value.trim();
-						if (value || existing)
+						if (value)
 							draft[field] = value;
 						else
 							delete draft[field];
@@ -164,15 +164,20 @@ return view.extend({
 				})
 			]);
 			return [
-				input('BFT Exit 公钥', 'peer', outlet?.peer_key, outlet?.peer_editable, { maxlength: 44, spellcheck: 'false' }),
-				input('BFT Exit IPv4', 'host', managed ? relay.address : '', managed, { maxlength: 15 }),
-				input('BFT Exit UDP 端口', 'port', managed ? relay.port : '', managed, { type: 'number', min: 1, max: 65535 }),
-				...(existing && managed ? [] : [E('small', { class: 'bft-hint' }, [!outlet ? '请先选择出站。' :
-					!managed ? '这个出站没有关联可管理的本机 UDP 转发。' :
-					'留空沿用所选出站当前的 BFT Exit 配置。'])])
+				input('BFT Exit 公钥', 'peer', outlet?.peer_key, { maxlength: 44, spellcheck: 'false' }),
+				input('BFT Exit IPv4', 'host', managed ? relay.address : '', { maxlength: 15 }),
+				input('BFT Exit UDP 端口', 'port', managed ? relay.port : '', { type: 'number', min: 1, max: 65535 }),
+				E('small', { class: 'bft-hint' }, [!outlet ? '请先选择出站。' :
+					!managed || !outlet.peer_editable ? '可以先填写参数。应用地址和端口前需配置本机 UDP 转发，应用公钥前需启动单对端 WireGuard 接口。' :
+					'留空沿用所选出站当前的 BFT Exit 配置。'])
 			];
 		};
 		const saveProfile = async (draft, outlet, relay, next = async () => {}) => {
+			if (draft.peer !== undefined && !outlet?.peer_editable)
+				throw new Error('请先启动通过本机 UDP 转发的单对端 WireGuard 接口，再应用 BFT Exit 公钥。');
+			if ((draft.host !== undefined || draft.port !== undefined) &&
+				(!relay || Number(outlet?.relay_listen) !== relay.listen))
+				throw new Error('请先为此出站配置本机 UDP 转发，再应用 BFT Exit 地址和端口。');
 			const undo = [];
 			const checked = async (operation, restore) => {
 				const result = await operation();
