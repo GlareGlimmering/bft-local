@@ -86,9 +86,9 @@ function relayOutbound(config) {
 }
 
 function matches(node, outbound) {
-    return outbound && outbound.server == node.server && outbound.server_port == node.port &&
+    return outbound && outbound.server == node.server && (outbound.server_port || 443) == node.port &&
         outbound.password == node.password && !outbound.tls.insecure &&
-        (outbound.tls.server_name || '') == (node.sni || '') &&
+        (outbound.tls.server_name || outbound.server) == (node.sni || node.server) &&
         (outbound?.obfs?.type || '') == (node?.obfs?.type || '') &&
         (outbound?.obfs?.password || '') == (node?.obfs?.password || '');
 }
@@ -183,7 +183,8 @@ if (command == 'configure') {
             entry.nodes = map(subscription.nodes, (node) => ({ label: node.label, active: !!matches(node, outbound) }));
         push(subscriptions, entry);
     }
-    print({ subscriptions, relay_editable: !!outbound });
+    print({ subscriptions, relay_editable: !!outbound,
+        relay_name: outbound ? sprintf('%s:%d', outbound.server, outbound.server_port || 443) : null });
 } else if (command == 'apply') {
     const subscription = json(readfile(ARGV[2]));
     const node = selected(subscription, ARGV[3], ARGV[4]);

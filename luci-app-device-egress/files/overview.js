@@ -62,13 +62,17 @@ return view.extend({
 		let stateOutlets = [];
 		let relayListen;
 		const activeNode = () => (library.subscriptions || []).flatMap(item => item.nodes).find(node => node.active);
-		const outletChoices = () => {
+		const outletName = item => {
 			const node = activeNode();
+			if (item && Number(item.relay_listen) === relayListen)
+				return (node?.label && !/^(hysteria2?|hy2)$/i.test(node.label) ? node.label : library.relay_name) || item.interface;
+			return item?.interface;
+		};
+		const outletChoices = () => {
 			return [
 				E('option', { value: '' }, ['选择出站']),
 				...stateOutlets.map(item => {
-					const name = node && Number(item.relay_listen) === relayListen
-						? node.label + ' · ' + item.interface : item.interface;
+					const name = outletName(item);
 					return E('option', { value: item.interface }, [name + (item.up ? '' : '（未启动）')]);
 				})
 			];
@@ -218,11 +222,37 @@ return view.extend({
 			const writable = L.hasViewPermission();
 			const available = devices.filter(device =>
 				!bindings.some(binding => binding.ip === device.ip || binding.mac === device.mac));
-			const bindingName = name => {
-				const outlet = outlets.find(item => item.interface === name);
-				const node = activeNode();
-				return node && Number(outlet?.relay_listen) === relayListen ? node.label : name;
-			};
+			const bindingName = name => outletName(outlets.find(item => item.interface === name)) || name;
+			const copyIP = ip => E('button', {
+				type: 'button', class: 'btn cbi-button', title: '复制 ' + ip + '/32',
+				click: async event => {
+					const button = event.currentTarget;
+					const cidr = ip + '/32';
+					try {
+						if (navigator.clipboard) {
+							await navigator.clipboard.writeText(cidr);
+						}
+						else {
+							const input = E('textarea', { readonly: true }, [cidr]);
+							button.after(input);
+							try {
+								input.select();
+								if (!document.execCommand('copy'))
+									throw new Error();
+							}
+							finally {
+								input.remove();
+								button.focus();
+							}
+						}
+						button.textContent = ip + ' ✓';
+						window.setTimeout(() => { button.textContent = ip; }, 1500);
+					}
+					catch (_) {
+						window.prompt('请复制源 IPv4 CIDR', cidr);
+					}
+				}
+			}, [ip]);
 			const openBinding = (original, index, binding) => {
 				if (busy)
 					return;
@@ -307,7 +337,7 @@ return view.extend({
 				E('div', { class: 'tr table-titles' }, ['本地 IP', 'MAC', '出站', ...(writable ? ['操作'] : [])]
 					.map(label => E('div', { class: 'th' }, [label]))),
 				...bindings.map(binding => E('div', { class: 'tr' }, [
-					E('div', { class: 'td', 'data-title': '本地 IP' }, [binding.ip]),
+					E('div', { class: 'td', 'data-title': '本地 IP' }, [copyIP(binding.ip)]),
 					E('div', { class: 'td', 'data-title': 'MAC' }, [binding.mac]),
 					E('div', { class: 'td', 'data-title': '出站' }, [bindingName(binding.interface)]),
 					...(writable ? [E('div', { class: 'td cbi-section-actions' }, [
