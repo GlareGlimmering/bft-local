@@ -232,6 +232,109 @@ initialize_local_key() (
     result ok '本机公钥已生成'
 )
 
+initialize_tunnel() (
+    json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request.'; exit; }
+    json_get_vars id revision index key address port tunnel
+    valid_subscription_id "$id" && valid_subscription_id "$revision" &&
+        key_format "$key" && valid_ipv4 "$address" && valid_port "$port" &&
+        valid_ipv4 "$tunnel" && printf '%s\n' "$tunnel" | grep -Eq '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' ||
+        { result error 'Enter the BFT Exit public key, endpoint and private tunnel IPv4.'; exit; }
+    [ -x /usr/bin/sing-box ] && [ -x /lib/netifd/proto/wireguard.sh ] ||
+        { result error 'Install sing-box and the WireGuard network protocol.'; exit; }
+    if ! ubus call network get_proto_handlers | jsonfilter -e '@.wireguard' | grep -q .; then
+        result error 'Restart the router once to load the newly installed WireGuard network protocol.'
+        exit
+    fi
+    initialize_local_key >/dev/null
+    lock /var/lock/device-egress.lock || { result error 'Could not lock the device egress.'; exit; }
+    scratch=
+    changed=0
+    created=0
+    cleanup() {
+        if [ "$changed" = 1 ]; then
+            ifdown wg_egress >/dev/null 2>&1
+            uci -q delete network.bft_exit_peer
+            uci -q delete network.wg_egress
+            uci commit network
+            ubus call network reload >/dev/null 2>&1
+        fi
+        if [ "$created" = 1 ]; then
+            "$relay_service" stop >/dev/null 2>&1
+            "$relay_service" disable >/dev/null 2>&1
+            rm -f "$relay_service" "$relay_config"
+        fi
+        [ -z "$scratch" ] || { rm -f "$scratch/template" "$scratch/config"; rmdir "$scratch"; }
+        lock -u /var/lock/device-egress.lock
+    }
+    trap cleanup EXIT
+    trap 'exit 1' HUP INT TERM
+    if [ -e "$relay_config" ] || [ -L "$relay_config" ] || [ -e "$relay_service" ] || [ -L "$relay_service" ] ||
+       uci -q get network.wg_egress >/dev/null || uci -q get network.bft_exit_peer >/dev/null ||
+       ip link show wg_egress >/dev/null 2>&1 || [ -n "$(uci changes network)" ]; then
+        result error 'An interface, forwarding service or pending network changes already exist.'
+        exit
+    fi
+    base=${relay_config%/*}
+    [ -r "$base/private.key" ] && own=$(wg pubkey < "$base/private.key") &&
+        key_format "$own" && [ "$own" != "$key" ] ||
+        { result error 'Check the local and remote WireGuard keys.'; exit; }
+    if netstat -uln | awk '$4 ~ /:51874$/ {found=1} END {exit !found}'; then
+        result error 'The local UDP port 51874 is already in use.'
+        exit
+    fi
+    umask 077
+    scratch=$(mktemp -d "$base/.initialize.XXXXXX") ||
+        { result error 'Could not create a temporary directory.'; exit; }
+    cat > "$scratch/template" <<EOF
+{"log":{"level":"warn"},"inbounds":[{"type":"direct","listen":"127.0.0.1","listen_port":51874,"network":"udp","override_address":"$address","override_port":$port}],"outbounds":[{"type":"hysteria2","tag":"relay","tls":{"enabled":true}}],"route":{"final":"relay","auto_detect_interface":true}}
+EOF
+    if ! ucode "$subscription_tool" apply "$scratch/template" "$subscriptions/$id.json" "$revision" "$index" > "$scratch/config" 2>/dev/null ||
+       ! /usr/bin/sing-box check -c "$scratch/config" >/dev/null 2>&1; then
+        result error 'The selected node changed or could not be used. Refresh and try again.'
+        exit
+    fi
+    created=1
+    if ! mv "$scratch/config" "$relay_config" ||
+       ! cp /usr/libexec/device-egress-relay-init "$relay_service" ||
+       ! chmod 0755 "$relay_service" || ! "$relay_service" enable || ! "$relay_service" start; then
+        result error 'Could not start the local UDP forwarding service.'
+        exit
+    fi
+    changed=1
+    if ! uci -q batch >/dev/null <<EOF
+set network.wg_egress=interface
+set network.wg_egress.proto=wireguard
+set network.wg_egress.private_key=$(cat "$base/private.key")
+set network.wg_egress.mtu=1380
+add_list network.wg_egress.addresses=$tunnel/32
+set network.bft_exit_peer=wireguard_wg_egress
+set network.bft_exit_peer.public_key=$key
+set network.bft_exit_peer.endpoint_host=127.0.0.1
+set network.bft_exit_peer.endpoint_port=51874
+set network.bft_exit_peer.route_allowed_ips=0
+set network.bft_exit_peer.persistent_keepalive=25
+add_list network.bft_exit_peer.allowed_ips=0.0.0.0/0
+EOF
+    then
+        result error 'Could not configure the WireGuard interface.'
+        exit
+    fi
+    if ! uci commit network || ! ubus call network reload >/dev/null || ! ifup wg_egress >/dev/null 2>&1; then
+        result error 'Could not apply the WireGuard interface.'
+        exit
+    fi
+    for attempt in 1 2 3 4 5; do
+        if relay_listening 51874 && [ "$(wg show wg_egress peers 2>/dev/null)" = "$key" ]; then
+            changed=0
+            created=0
+            result ok ''
+            exit
+        fi
+        sleep 1
+    done
+    result error 'The interfaces did not start. Verify that ImmortalWrt has loaded its WireGuard network protocol.'
+)
+
 rotate_local_key() (
     json_load "$(cat)" >/dev/null 2>&1 || { result error '请求格式无效'; exit; }
     json_get_vars outlet current
@@ -640,7 +743,7 @@ change_subscription() (
 )
 
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"initializeLocalKey":{},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
+    list:) printf '%s\n' '{"status":{},"initializeLocalKey":{},"initializeTunnel":{"id":"String","revision":"String","index":"String","key":"String","address":"String","port":"String","tunnel":"String"},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
     schedule:) subscription_schedule ;;
     call:updateOptions) update_options ;;
@@ -657,6 +760,7 @@ case "${1:-}:${2:-}" in
     call:setPeerKey) replace_public_key ;;
     call:setRelayTarget) update_relay target ;;
     call:rotateLocalKey) rotate_local_key ;;
+    call:initializeTunnel) initialize_tunnel ;;
     call:initializeLocalKey) initialize_local_key ;;
     call:unbind)
         json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; exit; }

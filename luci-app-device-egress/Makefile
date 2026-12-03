@@ -1,8 +1,8 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-device-egress
-PKG_VERSION:=1.0.0
-PKG_RELEASE:=1
+PKG_VERSION:=1.0.1
+PKG_RELEASE:=0.1
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -11,7 +11,7 @@ define Package/luci-app-device-egress
   CATEGORY:=LuCI
   SUBMENU:=3. Applications
   TITLE:=BFT Exit LuCI interface
-  DEPENDS:=+device-egress +luci-base +rpcd +jshn +ucode +ucode-mod-fs +ucode-mod-digest +curl +ca-bundle
+  DEPENDS:=+device-egress +luci-base +rpcd +jshn +ucode +ucode-mod-fs +ucode-mod-digest +curl +ca-bundle +sing-box
   EXTRA_DEPENDS:=device-egress (>= 0.1.0-10)
   PKGARCH:=all
 endef
@@ -22,7 +22,7 @@ define Package/bftexit
   SUBMENU:=3. Applications
   TITLE:=BFT Exit for ImmortalWrt
   DEPENDS:=+luci-app-device-egress
-  EXTRA_DEPENDS:=luci-app-device-egress (>= 1.0.0-1)
+  EXTRA_DEPENDS:=luci-app-device-egress (>= 1.0.1-0.1)
   PKGARCH:=all
 endef
 
@@ -38,14 +38,15 @@ define Package/luci-app-device-egress/install
 	$(INSTALL_DIR) $(1)/etc/init.d $(1)/usr/sbin
 	$(INSTALL_BIN) ./files/bftexit $(1)/usr/sbin/bftexit
 	$(INSTALL_DIR) $(1)/www/luci-static/resources/view/device-egress
+	$(INSTALL_BIN) ./files/relay-init $(1)/usr/libexec/device-egress-relay-init
 	$(INSTALL_BIN) ./files/subscriptions-init $(1)/etc/init.d/device-egress-subscriptions
 	$(INSTALL_BIN) ./files/device-egress-rpc $(1)/usr/libexec/rpcd/luci.device-egress
 	$(INSTALL_DATA) ./files/relay-config.uc $(1)/usr/libexec/device-egress-relay.uc
 	$(INSTALL_DATA) ./files/subscription.uc $(1)/usr/libexec/device-egress-subscription.uc
 	$(INSTALL_DATA) ./files/acl.json $(1)/usr/share/rpcd/acl.d/luci-app-device-egress.json
 	$(INSTALL_DATA) ./files/menu.json $(1)/usr/share/luci/menu.d/luci-app-device-egress.json
-	$(INSTALL_DATA) ./files/overview.js $(1)/www/luci-static/resources/view/device-egress/overview-v1-0-0.js
-	$(INSTALL_DATA) ./files/subscriptions.js $(1)/www/luci-static/resources/view/device-egress/subscriptions-v24.js
+	$(INSTALL_DATA) ./files/overview.js $(1)/www/luci-static/resources/view/device-egress/overview-v1-0-1-rc1.js
+	$(INSTALL_DATA) ./files/subscriptions.js $(1)/www/luci-static/resources/view/device-egress/subscriptions-v1-0-1-rc1.js
 	$(INSTALL_DATA) ./files/editor.css $(1)/www/luci-static/resources/view/device-egress/editor-v24.css
 	$(INSTALL_DATA) ./files/logo.svg ./files/favicon.svg $(1)/www/luci-static/resources/view/device-egress/
 endef

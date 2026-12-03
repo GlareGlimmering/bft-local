@@ -15,13 +15,13 @@ BFT Local runs on the lab router and selects which devices take the experimental
 
 ## Installation
 
-See the [v1.0.0 release](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.0) for the current installation bundle.
+See the [v1.0.1-rc.1 release](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.1-rc.1) for the current installation bundle.
 
-Download the [installation bundle](packages/bftexit-install-1.0.0-1.tar.gz) on a computer and copy it to `/tmp/` on the router via SCP. Run the following as root on an ImmortalWrt router with `opkg`. The bundle verifies and installs all three BFT packages. The router uses its firmware package feeds for system dependencies.
+Download the [installation bundle](packages/bftexit-install-1.0.1-0.1.tar.gz) on a computer and copy it to `/tmp/` on the router via SCP. Run the following as root on an ImmortalWrt router with `opkg`. The bundle verifies and installs all three BFT packages. The router uses its firmware package feeds for system dependencies.
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-1.0.0-1.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-1.0.1-0.1.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
@@ -29,7 +29,7 @@ sh "$work/install.sh"
 
 After installation, search for `bftexit` under **System → Software → Installed**. The experimental packages are distributed by the installer.
 
-This release contains `device-egress 0.1.0-10`, `luci-app-device-egress 1.0.0-1`, and `bftexit 1.0.0-1`.
+This release contains `device-egress 0.1.0-10`, `luci-app-device-egress 1.0.1-0.1`, and `bftexit 1.0.1-0.1`.
 
 Copy the two package directories into `package/` in the ImmortalWrt SDK for your firmware. Select both packages and build them:
 
@@ -41,27 +41,23 @@ make package/device-egress/compile package/luci-app-device-egress/compile V=s
 Copy both packages to the router and install them as root from the same directory:
 
 ```sh
-opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_1.0.0-1_all.ipk ./bftexit_1.0.0-1_all.ipk
+opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_1.0.1-0.1_all.ipk ./bftexit_1.0.1-0.1_all.ipk
 ```
 
 ## Setup
 
-The menu names below are English translations of the current interface.
+If WireGuard was just installed and LuCI asks for a reboot, restart the router once to let netifd load the protocol. The views follow the LuCI language setting. English is the fallback and Simplified Chinese is available.
 
-1. In LuCI, open **Services → BFT Exit** and select **Initialize WireGuard** to generate the router key. Existing keys are reused. The private key stays at `/etc/device-egress/wg-hui/private.key` on a fresh router. Use that same key when configuring the WireGuard interface. Reserve a DHCP address for the test device and disable software and hardware flow offloading. Follow the [backend setup guide](device-egress/README.md) to configure a persistent WireGuard interface and a separate local UDP forwarding service. Enable both at boot. The packages manage device bindings and require the tunnel and forwarding service to be configured first.
-2. Register the local WireGuard public key and the device's source IPv4 `/32` in BFT Exit. Use the same BFT Exit address and UDP port in the local and relay configurations.
-3. In LuCI, open **Services → BFT Exit**. To use an HTTPS subscription, add and update it under **Subscriptions**, then select a node for the configured forwarding service.
-4. Add a rule with the device, egress, and DNS resolver. Save the draft and apply the pending rules. Check the WireGuard handshake and start a new connection from the test device.
+1. In **Services → BFT Exit**, initialize the local WireGuard key and copy the public key. Reserve a DHCP address for the test device and disable software and hardware flow offloading.
+2. Register that public key and the test device's source IPv4 `/32` in BFT Exit. Open the peer editor to find the assigned tunnel IPv4.
+3. Under **Subscriptions**, add and refresh your subscription. On the **Nodes** tab, choose **Set up WireGuard tunnel** on the desired node. Enter the BFT Exit public key, address and UDP port, plus the assigned tunnel IPv4. The setup writes separate persistent WireGuard and UDP forwarding settings. Existing manually configured interfaces can use the [backend guide](device-egress/README.md).
+4. Add and apply a device binding. Check for a successful handshake and open a new connection from the test device.
 
 See the [LuCI guide](luci-app-device-egress/README.md) for more detail.
 
 ## Uninstall
 
 Run `bftexit uninstall` as root on the router and type `UNINSTALL`. The command removes the BFT Exit packages and clears device bindings. Saved keys and subscriptions are kept for reinstall.
-
-## Roadmap
-
-Use English as the primary interface language and offer Simplified Chinese as a secondary language.
 
 ## Intended use
 
