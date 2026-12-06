@@ -5,10 +5,10 @@ binding=/etc/nftables.d/86-device-egress-shared.nft
 priority=1
 command=${1:-status}
 case "$command" in
-    apply|bind|replace|unbind|enable|disable)
+    apply|bind|replace|unbind|enable|disable|split-geoip)
         lock /var/lock/device-egress.lock
         scratch=
-        trap 'if [ -n "$scratch" ]; then rm -f "$scratch/old" "$scratch/new" "$scratch/rows"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
+        trap 'if [ -n "$scratch" ]; then rm -f "$scratch/old" "$scratch/new" "$scratch/rows" "$scratch/geoip.json" "$scratch/geoip.cidrs"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
         ;;
 esac
 
@@ -29,7 +29,7 @@ outlet_table() {
 bindings() {
     [ -r "$binding" ] || return 0
     awk '
-        $1 == "#" && $2 == "device-egress-binding" { print $3, $4, $5, $6, $7; rows++ }
+        $1 == "#" && $2 == "device-egress-binding" { print $3, $4, $5, $6, $7 ($8 == "geoip" ? " geoip" : ""); rows++ }
         $1 == "define" { legacy[$2] = $4 }
         END {
             if (!rows && legacy["de_ip"] != "")
@@ -68,7 +68,7 @@ check_priorities() {
     [ -z "$(printf '%s\n' "$previous" | grep -Fvx -e 'from all lookup local' -e 'from all fwmark 0x66 lookup 100' || :)" ] &&
         [ "$(printf '%s\n' "$previous" | grep -Fxc 'from all lookup local')" = 1 ] ||
         { echo 'IPv4 routing priority 0 contains an unsupported policy' >&2; return 1; }
-    expected=$(printf '%s\n' "$1" | awk 'NF == 5 {print "from " $1 " iif br-lan lookup " $5}')
+    expected=$(printf '%s\n' "$1" | awk 'NF >= 5 {print "from " $1 " iif br-lan lookup " $5}')
     rules_at "$priority" | while IFS= read -r rule; do
         [ -z "$rule" ] || printf '%s\n' "$expected" | grep -Fxq "$rule" ||
             { echo "IPv4 routing priority $priority contains an unrelated policy" >&2; exit 1; }
@@ -126,10 +126,10 @@ enable_binding() {
 }
 
 enable_bindings() {
-    local ready=0 ip mac dns dev table
+    local ready=0 ip mac dns dev table mode
     [ -n "$1" ] || return 0
     check_offload && check_priorities "$1" || return 1
-    while read -r ip mac dns dev table; do
+    while read -r ip mac dns dev table mode; do
         enable_binding "$ip" "$mac" "$dns" "$dev" "$table" || ready=1
     done <<EOF
 $1
@@ -138,8 +138,21 @@ EOF
 }
 
 save_firewall() {
+    local geoip_set= set_name checksum
     if [ -s "$scratch/rows" ]; then
-        awk -f /usr/share/device-egress/shared.awk "$scratch/rows" > "$scratch/new" || return 1
+        if awk '$6 == "geoip" { found=1 } END { exit !found }' "$scratch/rows"; then
+            if ! sing-box rule-set decompile -o "$scratch/geoip.json" /etc/homeproxy/geoip.srs ||
+               ! ucode /usr/share/device-egress/geoip.uc "$scratch/geoip.json" > "$scratch/geoip.cidrs" ||
+               [ ! -s "$scratch/geoip.cidrs" ]; then
+                echo 'Could not load the HomeProxy IPv4 GeoIP rule set. Existing rules were kept.' >&2
+                return 1
+            fi
+            # fw4 flushes rules on reload but may retain set elements.
+            checksum=$(sha256sum "$scratch/geoip.cidrs") || return 1
+            geoip_set="device_egress_hp_geoip_$(printf '%.16s' "$checksum")"
+        fi
+        awk -v geoip="$scratch/geoip.cidrs" -v geoip_set="$geoip_set" \
+            -f /usr/share/device-egress/shared.awk "$scratch/rows" > "$scratch/new" || return 1
     fi
     if [ -f "$binding" ]; then
         cp -p "$binding" "$scratch/old" || return 1
@@ -150,6 +163,10 @@ save_firewall() {
         rm -f "$binding" || return 1
     fi
     if fw4 check && fw4 reload; then
+        nft list table inet fw4 | awk '$1 == "set" && $2 ~ /^device_egress_hp_geoip_[0-9a-f]+$/ { print $2 }' |
+            while read -r set_name; do
+                [ "$set_name" = "$geoip_set" ] || nft delete set inet fw4 "$set_name" || :
+            done
         return 0
     fi
     if [ -e "$scratch/old" ]; then
@@ -162,19 +179,39 @@ save_firewall() {
 }
 
 case "$command" in
-    bindings) bindings; exit ;;
+    bindings) bindings | awk 'NF >= 5 {print $1, $2, $3, $4, $5}'; exit ;;
     outlets) outlets; exit ;;
 esac
 
 rows=$(bindings)
 case "$command" in
+    split-geoip)
+        [ "$#" = 3 ] && valid_ip "$2" && { [ "$3" = on ] || [ "$3" = off ]; } ||
+            { echo 'Usage: device-egress split-geoip CLIENT_IPV4 on|off' >&2; exit 2; }
+        previous=$(printf '%s\n' "$rows" | awk -v ip="$2" '$1 == ip')
+        [ -n "$previous" ] || { echo 'Bind the device to a WireGuard outlet first' >&2; exit 1; }
+        check_offload && check_priorities "$rows" || exit 1
+        if [ "$3" = on ]; then
+            [ "$(uci -q get homeproxy.config.routing_mode || :)" = custom ] &&
+                rules_at 0 | grep -Fxq 'from all fwmark 0x66 lookup 100' &&
+                ip -4 route show table 100 | grep -Eq '^default dev singtun0([[:space:]]|$)' ||
+                { echo 'This RC requires HomeProxy custom routing with IPv4 TUN on singtun0' >&2; exit 1; }
+        fi
+        scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
+        printf '%s\n' "$rows" | awk -v ip="$2" -v mode="$3" '
+            $1 != ip { print; next }
+            { print $1, $2, $3, $4, $5 (mode == "on" ? " geoip" : "") }' > "$scratch/rows"
+        save_firewall
+        ;;
     bind|apply|replace)
         removed=
+        mode=
         kept=$rows
         if [ "$command" = replace ]; then
             [ "$#" = 6 ] || exit 2
             removed=$(printf '%s\n' "$rows" | awk -v expected="$2" '$1 " " $2 " " $3 " " $4 == expected')
             [ -n "$removed" ] || { echo 'The previous binding changed; reload it before editing' >&2; exit 1; }
+            mode=$(printf '%s\n' "$removed" | awk '$6 == "geoip" {print " geoip"}')
             kept=$(printf '%s\n' "$rows" | awk -v previous="$removed" '$0 != previous')
             shift
         fi
@@ -197,15 +234,15 @@ case "$command" in
             echo 'This IP or MAC is already bound' >&2
             exit 1
         fi
-        [ "$removed" != "$ip $mac $dns $dev $table" ] || exit 0
+        [ "$removed" != "$ip $mac $dns $dev $table$mode" ] || exit 0
         scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
         if [ -n "$kept" ]; then
             printf '%s\n' "$kept" > "$scratch/rows"
         fi
-        printf '%s %s %s %s %s\n' "$ip" "$mac" "$dns" "$dev" "$table" >> "$scratch/rows"
+        printf '%s %s %s %s %s%s\n' "$ip" "$mac" "$dns" "$dev" "$table" "$mode" >> "$scratch/rows"
         save_firewall
         if [ -n "$removed" ]; then
-            read -r old_ip old_mac old_dns old_dev old_table <<EOF
+            read -r old_ip old_mac old_dns old_dev old_table old_mode <<EOF
 $removed
 EOF
             if [ "$old_ip:$old_table" != "$ip:$table" ]; then
@@ -221,7 +258,7 @@ EOF
     enable) enable_bindings "$rows" ;;
     disable)
         [ -n "$rows" ] || exit 0
-        printf '%s\n' "$rows" | while read -r ip mac dns dev table; do
+        printf '%s\n' "$rows" | while read -r ip mac dns dev table mode; do
             delete_rules "$ip" "$mac" "$dns" "$dev" "$table"
             delete_route "$ip" "$mac" "$dns" "$dev" "$table"
         done
@@ -238,7 +275,7 @@ EOF
         scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
         printf '%s\n' "$rows" | awk -v ip="$2" '$1 != ip && ip != "--all"' > "$scratch/rows"
         save_firewall
-        while read -r ip mac dns dev table; do
+        while read -r ip mac dns dev table mode; do
             delete_rules "$ip" "$mac" "$dns" "$dev" "$table"
             if ! awk -v dev="$dev" '$4 == dev { found=1 } END { exit !found }' "$scratch/rows"; then
                 delete_route "$ip" "$mac" "$dns" "$dev" "$table"
@@ -256,7 +293,7 @@ EOF
             rows=$(printf '%s\n' "$rows" | awk -v ip="$2" '$1 == ip')
             [ -n "$rows" ] || exit 1
         fi
-        printf '%s\n' "$rows" | while read -r ip mac dns dev table; do
+        printf '%s\n' "$rows" | while read -r ip mac dns dev table mode; do
             guard_loaded "$ip" "$mac" "$dns" "$dev" "$table" &&
                 wireguard_ready "$dev" &&
                 check_path "$ip" "$mac" "$dns" "$dev" "$table" || exit 1

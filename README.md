@@ -15,13 +15,13 @@ BFT Local runs on the lab router and selects which devices take the experimental
 
 ## Installation
 
-See the [v1.0.1-rc.1 release](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.1-rc.1) for the current installation bundle.
+See the [v1.0.1-rc.2 release](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.1-rc.2) for the current installation bundle.
 
-Download the [installation bundle](packages/bftexit-install-1.0.1-0.1.tar.gz) on a computer and copy it to `/tmp/` on the router via SCP. Run the following as root on an ImmortalWrt router with `opkg`. The bundle verifies and installs all three BFT packages. The router uses its firmware package feeds for system dependencies.
+Download the [installation bundle](packages/bftexit-install-1.0.1-rc.2.tar.gz) on a computer and copy it to `/tmp/` on the router via SCP. Run the following as root on an ImmortalWrt router with `opkg`. The bundle verifies and installs all three BFT packages. The router uses its firmware package feeds for system dependencies.
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-1.0.1-0.1.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-1.0.1-rc.2.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
@@ -29,7 +29,7 @@ sh "$work/install.sh"
 
 After installation, search for `bftexit` under **System → Software → Installed**. The experimental packages are distributed by the installer.
 
-This release contains `device-egress 0.1.0-10`, `luci-app-device-egress 1.0.1-0.1`, and `bftexit 1.0.1-0.1`.
+This release contains `device-egress 0.1.0-11`, `luci-app-device-egress 1.0.1-0.1`, and `bftexit 1.0.1-0.1`.
 
 Copy the two package directories into `package/` in the ImmortalWrt SDK for your firmware. Select both packages and build them:
 
@@ -41,7 +41,7 @@ make package/device-egress/compile package/luci-app-device-egress/compile V=s
 Copy both packages to the router and install them as root from the same directory:
 
 ```sh
-opkg install ./device-egress_0.1.0-10_all.ipk ./luci-app-device-egress_1.0.1-0.1_all.ipk ./bftexit_1.0.1-0.1_all.ipk
+opkg install ./device-egress_0.1.0-11_all.ipk ./luci-app-device-egress_1.0.1-0.1_all.ipk ./bftexit_1.0.1-0.1_all.ipk
 ```
 
 ## Setup
@@ -54,6 +54,14 @@ If WireGuard was just installed and LuCI asks for a reboot, restart the router o
 4. Add and apply a device binding. Check for a successful handshake and open a new connection from the test device.
 
 See the [LuCI guide](luci-app-device-egress/README.md) for more detail.
+
+### Experimental IPv4 GeoIP split
+
+Bind a test device to WireGuard first. This RC supports HomeProxy custom routing with IPv4 TUN on `singtun0` and a local `/etc/homeproxy/geoip.srs` consisting of plain CIDR rules. Run `device-egress split-geoip CLIENT_IPV4 on` on the router to hand matching TCP and UDP flows to HomeProxy. New flows to other addresses and DNS traffic to port 53 keep the WireGuard route. HomeProxy applies its own rules to the traffic it receives.
+
+Use new connections to compare a listed destination and an unlisted destination. Each flow keeps its selected path and stops if that path becomes unavailable. Re-run the command to import a new snapshot of the GeoIP file. Run `device-egress split-geoip CLIENT_IPV4 off` to return the device to strict WireGuard routing. Other bindings keep their configured mode.
+
+This experiment covers IPv4 GeoIP. DNS rules and GeoSite classification for BFT Local are planned for a later iteration.
 
 ## Uninstall
 

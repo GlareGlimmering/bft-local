@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=device-egress
-PKG_RELEASE:=10
+PKG_RELEASE:=11
 PKG_VERSION:=0.1.0
 
 include $(INCLUDE_DIR)/package.mk
@@ -10,7 +10,7 @@ define Package/device-egress
   SECTION:=net
   CATEGORY:=Network
   TITLE:=Dedicated WireGuard egress for a LAN interface
-  DEPENDS:=+firewall4 +wireguard-tools +ip-full
+  DEPENDS:=+firewall4 +wireguard-tools +ip-full +ucode +ucode-mod-fs
   PKGARCH:=all
 endef
 
@@ -38,6 +38,10 @@ for chain in device_egress_allow device_egress_forward device_egress_input \
         printf 'delete chain inet fw4 %s\n' "$$chain"
     fi
 done | nft -f -
+nft list table inet fw4 | awk '$$1 == "set" && $$2 ~ /^device_egress_hp_geoip_[0-9a-f]+$$/ { print $$2 }' | \
+    while read -r name; do
+        nft delete set inet fw4 "$$name" || exit 1
+    done
 endef
 
 define Package/device-egress/install
@@ -47,7 +51,7 @@ define Package/device-egress/install
 	$(INSTALL_DATA) ./files/85-device-egress.nft $(1)/etc/nftables.d/
 	$(INSTALL_BIN) ./files/device-egress $(1)/usr/sbin/
 	$(INSTALL_DIR) $(1)/usr/share/device-egress
-	$(INSTALL_DATA) ./files/shared.nft ./files/shared.awk $(1)/usr/share/device-egress/
+	$(INSTALL_DATA) ./files/shared.nft ./files/shared.awk ./files/geoip.uc $(1)/usr/share/device-egress/
 	$(INSTALL_DIR) $(1)/usr/libexec
 	$(INSTALL_BIN) ./files/device-egress-shared $(1)/usr/libexec/
 	$(INSTALL_DIR) $(1)/usr/share/nftables.d/chain-pre/forward
