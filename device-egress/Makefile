@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=device-egress
-PKG_RELEASE:=12
+PKG_RELEASE:=13
 PKG_VERSION:=0.1.0
 
 PKG_BUILD_DEPENDS:=golang/host

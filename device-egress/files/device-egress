@@ -24,6 +24,10 @@ rule_at() {
 
 case "${1:-status}" in
     enable)
+        # A fresh shared-LAN installation has no bindings or legacy bridge yet.
+        if ! uci -q get network.wg_lan >/dev/null && ! ip link show dev br-wg >/dev/null 2>&1; then
+            exit 0
+        fi
         nft list chain inet fw4 device_egress_forward >/dev/null
         nft list chain inet fw4 device_egress_input >/dev/null
         for option in flow_offloading flow_offloading_hw; do

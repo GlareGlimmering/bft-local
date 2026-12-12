@@ -16,23 +16,25 @@ BFT Local runs on the lab router and selects which devices take the experimental
 
 ## Installation or upgrade
 
-The [v1.0.1-rc.3 prerelease](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.1-rc.3) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
+A clean installation starts without device bindings. No legacy bridge is required.
+
+The [v1.0.1-rc.4 prerelease](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.1-rc.4) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
 
 ```sh
 installer=$(mktemp) &&
-wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v1.0.1-rc.3/install.sh &&
+wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v1.0.1-rc.4/install.sh &&
 sh "$installer"
 ```
 
-If the router cannot download from GitHub, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v1.0.1-rc.3/bftexit-install-v1.0.1-rc.3-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
+For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v1.0.1-rc.4/bftexit-install-v1.0.1-rc.4-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-v1.0.1-rc.3-aarch64_generic.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-v1.0.1-rc.4-aarch64_generic.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
-Both paths use the router's firmware package feeds for system dependencies. The bundle installs `device-egress 0.1.0-12`, `luci-app-device-egress 1.0.1-0.3`, and `bftexit 1.0.1-0.3`. Existing bindings and configuration are reused.
+Both paths use the router's firmware package feeds for system dependencies. The bundle installs `device-egress 0.1.0-13`, `luci-app-device-egress 1.0.1-0.4`, and `bftexit 1.0.1-0.4`. Existing bindings and configuration are reused.
 
 ### Build from source
 
