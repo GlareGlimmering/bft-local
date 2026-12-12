@@ -8,6 +8,20 @@ relay_service=/etc/init.d/device-egress-hy2-test
 subscriptions=/etc/device-egress/subscriptions
 subscription_tool=/usr/libexec/device-egress-subscription.uc
 
+select_outlet() {
+    outlet=${1:-wg_egress}
+    case "$outlet" in
+        wg_egress) slot=0 ;;
+        wg_egress[2-9]|wg_egress[1-9][0-9])
+            slot=${outlet#wg_egress}
+            relay_config=/etc/device-egress/wg-hui$slot/sing-box.json
+            relay_service=/etc/init.d/device-egress-hy2-$slot ;;
+        *) return 1 ;;
+    esac
+    listen_port=$((51874 + slot))
+    peer_section=bft_exit_peer${outlet#wg_egress}
+}
+
 relay_target() {
     [ -f "$relay_config" ] && [ -x "$relay_service" ] &&
         ucode /usr/libexec/device-egress-relay.uc "$relay_config" 2>/dev/null
@@ -19,6 +33,90 @@ valid_ipv4() {
         NF != 4 || $1 < 1 || $1 == 127 || $1 >= 224 { exit 1 }
         { for (i=1; i<=4; i++) if ($i !~ /^(0|[1-9][0-9]?[0-9]?)$/ || $i > 255) exit 1 }'
 }
+
+valid_tunnel_ipv4() {
+    valid_ipv4 "$1" && printf '%s\n' "$1" | grep -Eq '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)'
+}
+
+tunnel_address_in_use() {
+    {
+        ip -4 -o address show | awk '{print $4}'
+        uci -q show network | sed -n "s/^network\.[^.]*\.\(addresses\|ipaddr\)=//p" | tr -d "'"
+    } | awk -v addr="$1" '
+        { for (i=1; i<=NF; i++) { split($i, parts, "/"); if (parts[1] == addr) found=1 } }
+        END { exit !found }'
+}
+
+configured_tunnel_ipv4() {
+    [ "$(uci -q get "network.$1.proto")" = wireguard ] || return 1
+    local cidr
+    cidr=$(uci -q get "network.$1.addresses") || return 1
+    [ "${cidr#*/}" = 32 ] && valid_tunnel_ipv4 "${cidr%/*}" || return 1
+    printf '%s\n' "${cidr%/*}"
+}
+
+set_tunnel_address() (
+    json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request.'; exit; }
+    json_get_vars outlet current tunnel
+    [ -n "$outlet" ] && select_outlet "$outlet" && valid_tunnel_ipv4 "$tunnel" ||
+        { result error 'Enter a valid private tunnel IPv4 address.'; exit; }
+    lock /var/lock/device-egress.lock || { result error 'Could not lock the device egress.'; exit; }
+    trap 'lock -u /var/lock/device-egress.lock' EXIT
+    [ -z "$(uci changes network)" ] ||
+        { result error 'Apply pending network changes before editing the tunnel IPv4.'; exit; }
+    saved=$(configured_tunnel_ipv4 "$outlet") ||
+        { result error 'This WireGuard egress has no single configured private IPv4 /32.'; exit; }
+    [ "$saved" = "$current" ] ||
+        { result error 'The tunnel IPv4 changed. Reopen the rule and try again.'; exit; }
+    if [ "$saved" = "$tunnel" ]; then result ok ''; exit; fi
+    if tunnel_address_in_use "$tunnel"; then
+        result error 'This local tunnel IPv4 is already assigned. Use a distinct tunnel IPv4.'
+        exit
+    fi
+    was_up=0
+    ip -o link show dev "$outlet" 2>/dev/null | grep -Eq '(<|,)UP(,|>)' && was_up=1
+    option=network.$outlet.addresses
+    save_address() {
+        if uci -q delete "$option" && uci -q add_list "$option=$1/32" && uci commit network; then
+            return 0
+        fi
+        uci -q revert "$option"
+        return 1
+    }
+    apply_address() {
+        ubus call network reload >/dev/null || return 1
+        [ "$was_up" = 1 ] || return 0
+        # This netifd protocol reads addresses during setup. Calling up alone
+        # on an already running WireGuard interface does not rerun setup.
+        ubus call "network.interface.$outlet" down >/dev/null || return 1
+        for attempt in 1 2 3 4 5; do
+            ip link show dev "$outlet" >/dev/null 2>&1 || break
+            sleep 1
+        done
+        if ip link show dev "$outlet" >/dev/null 2>&1; then
+            ubus call "network.interface.$outlet" up >/dev/null
+            return 1
+        fi
+        ubus call "network.interface.$outlet" up >/dev/null || return 1
+        for attempt in 1 2 3 4 5; do
+            if ip -4 -o address show dev "$outlet" 2>/dev/null |
+                awk -v new="$1/32" -v old="$2/32" '$4 == new {found=1} $4 == old {stale=1} END {exit !(found && !stale)}'; then
+                return 0
+            fi
+            sleep 1
+        done
+        return 1
+    }
+    if ! save_address "$tunnel"; then
+        result error 'Could not save the tunnel IPv4.'
+    elif apply_address "$tunnel" "$saved"; then
+        result ok ''
+    elif save_address "$saved" && apply_address "$saved" "$tunnel"; then
+        result error 'Could not apply the tunnel IPv4. The previous address was restored.'
+    else
+        result error 'Could not apply the tunnel IPv4 or restore the previous address.'
+    fi
+)
 
 valid_port() {
     case "$1" in ''|0*|*[!0-9]*) return 1 ;; esac
@@ -39,6 +137,8 @@ update_relay() (
     trap 'if [ -n "$scratch" ]; then rm -f "$scratch/old" "$scratch/new"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
     trap 'exit 1' HUP INT TERM
 
+    json_get_var outlet outlet
+    select_outlet "$outlet" || { result error 'Invalid egress.'; exit; }
     target=$(relay_target) || { result error '找不到受支持的本机 UDP 转发配置'; exit; }
     read -r listen old_address old_port <<EOF
 $target
@@ -163,6 +263,7 @@ replace_public_key() (
     [ "$(wg show "$outlet" public-key 2>/dev/null)" != "$key" ] ||
         { result error 'BFT Exit 公钥不能与本机公钥相同'; exit; }
     if [ "$current" = "$key" ]; then result ok ''; exit; fi
+    exit_peer_available "$key" "$outlet" || { result error 'This BFT Exit public key is already in use. Select the existing egress.'; exit; }
 
     section=
     if [ "$(uci -q get "network.$outlet.proto")" = wireguard ]; then
@@ -206,15 +307,51 @@ replace_public_key() (
     fi
 )
 
+shared_private_key() {
+    local key file=/etc/device-egress/wg-hui/private.key
+    key=$(wg show wg_egress private-key 2>/dev/null)
+    key_format "$key" || key=$(uci -q get network.wg_egress.private_key)
+    if key_format "$key"; then
+        printf '%s\n' "$key"
+    elif [ -r "$file" ]; then
+        cat "$file"
+    else
+        return 1
+    fi
+}
+
+next_egress() (
+    for n in 2 3 4 5 6 7 8 9; do
+        select_outlet "wg_egress$n"
+        if ! [ -e "$relay_config" ] && ! [ -e "$relay_service" ] &&
+           ! uci -q get "network.$outlet" >/dev/null &&
+           ! ip link show dev "$outlet" >/dev/null 2>&1; then
+            printf '%s\n' "$outlet"
+            exit
+        fi
+    done
+)
+
+exit_peer_available() {
+    local key="$1" except="$2" iface table section
+    while read -r iface table; do
+        [ "$iface" = "$except" ] && continue
+        if wg show "$iface" peers 2>/dev/null | grep -Fxq "$key"; then return 1; fi
+        if section=$(configured_peer "$iface") &&
+           [ "$(uci -q get "network.$section.public_key")" = "$key" ]; then return 1; fi
+    done <<EOF
+$("$backend" outlets)
+EOF
+    return 0
+}
+
 initialize_local_key() (
     lock /var/lock/device-egress.lock || { result error '无法锁定设备出口'; exit; }
     scratch=
     trap '[ -z "$scratch" ] || rm -f "$scratch"; lock -u /var/lock/device-egress.lock' EXIT
     trap 'exit 1' HUP INT TERM
-    file=${relay_config%/*}/private.key
-    if key_format "$(wg show wg_egress public-key 2>/dev/null)" ||
-       key_format "$(uci -q get network.wg_egress.private_key | wg pubkey 2>/dev/null)" ||
-       { [ -f "$file" ] && key_format "$(wg pubkey 2>/dev/null < "$file")"; }; then
+    file=/etc/device-egress/wg-hui/private.key
+    if shared_private_key | wg pubkey 2>/dev/null | grep -q .; then
         result ok '已保留现有密钥'
         exit
     fi
@@ -234,10 +371,11 @@ initialize_local_key() (
 
 initialize_tunnel() (
     json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request.'; exit; }
-    json_get_vars id revision index key address port tunnel
+    json_get_vars id revision index key address port tunnel outlet
+    select_outlet "$outlet" || { result error 'Invalid egress.'; exit; }
     valid_subscription_id "$id" && valid_subscription_id "$revision" &&
         key_format "$key" && valid_ipv4 "$address" && valid_port "$port" &&
-        valid_ipv4 "$tunnel" && printf '%s\n' "$tunnel" | grep -Eq '^(10\.|172\.(1[6-9]|2[0-9]|3[01])\.|192\.168\.)' ||
+        valid_tunnel_ipv4 "$tunnel" ||
         { result error 'Enter the BFT Exit public key, endpoint and private tunnel IPv4.'; exit; }
     [ -x /usr/bin/sing-box ] && [ -x /lib/netifd/proto/wireguard.sh ] ||
         { result error 'Install sing-box and the WireGuard network protocol.'; exit; }
@@ -252,9 +390,9 @@ initialize_tunnel() (
     created=0
     cleanup() {
         if [ "$changed" = 1 ]; then
-            ifdown wg_egress >/dev/null 2>&1
-            uci -q delete network.bft_exit_peer
-            uci -q delete network.wg_egress
+            ifdown "$outlet" >/dev/null 2>&1
+            uci -q delete network.$peer_section
+            uci -q delete network.$outlet
             uci commit network
             ubus call network reload >/dev/null 2>&1
         fi
@@ -269,24 +407,29 @@ initialize_tunnel() (
     trap cleanup EXIT
     trap 'exit 1' HUP INT TERM
     if [ -e "$relay_config" ] || [ -L "$relay_config" ] || [ -e "$relay_service" ] || [ -L "$relay_service" ] ||
-       uci -q get network.wg_egress >/dev/null || uci -q get network.bft_exit_peer >/dev/null ||
-       ip link show wg_egress >/dev/null 2>&1 || [ -n "$(uci changes network)" ]; then
+       uci -q get network.$outlet >/dev/null || uci -q get network.$peer_section >/dev/null ||
+       ip link show "$outlet" >/dev/null 2>&1 || [ -n "$(uci changes network)" ]; then
         result error 'An interface, forwarding service or pending network changes already exist.'
         exit
     fi
     base=${relay_config%/*}
-    [ -r "$base/private.key" ] && own=$(wg pubkey < "$base/private.key") &&
+    local_key=$(shared_private_key) && own=$(printf '%s\n' "$local_key" | wg pubkey) &&
         key_format "$own" && [ "$own" != "$key" ] ||
         { result error 'Check the local and remote WireGuard keys.'; exit; }
-    if netstat -uln | awk '$4 ~ /:51874$/ {found=1} END {exit !found}'; then
-        result error 'The local UDP port 51874 is already in use.'
+    exit_peer_available "$key" "$outlet" || { result error 'This BFT Exit public key is already in use. Select the existing egress.'; exit; }
+    if tunnel_address_in_use "$tunnel"; then
+        result error 'This local tunnel IPv4 is already assigned. Use a distinct tunnel IPv4.'
+        exit
+    fi
+    if netstat -uln | awk -v port=":$listen_port" '$4 ~ (port "$") {found=1} END {exit !found}'; then
+        result error 'The local UDP forwarding port is already in use.'
         exit
     fi
     umask 077
-    scratch=$(mktemp -d "$base/.initialize.XXXXXX") ||
+    { mkdir -p "$base" && scratch=$(mktemp -d "$base/.initialize.XXXXXX"); } ||
         { result error 'Could not create a temporary directory.'; exit; }
     cat > "$scratch/template" <<EOF
-{"log":{"level":"warn"},"inbounds":[{"type":"direct","listen":"127.0.0.1","listen_port":51874,"network":"udp","override_address":"$address","override_port":$port}],"outbounds":[{"type":"hysteria2","tag":"relay","tls":{"enabled":true}}],"route":{"final":"relay","auto_detect_interface":true}}
+{"log":{"level":"warn"},"inbounds":[{"type":"direct","listen":"127.0.0.1","listen_port":$listen_port,"network":"udp","override_address":"$address","override_port":$port}],"outbounds":[{"type":"hysteria2","tag":"relay","tls":{"enabled":true}}],"route":{"final":"relay","auto_detect_interface":true}}
 EOF
     if ! ucode "$subscription_tool" apply "$scratch/template" "$subscriptions/$id.json" "$revision" "$index" > "$scratch/config" 2>/dev/null ||
        ! /usr/bin/sing-box check -c "$scratch/config" >/dev/null 2>&1; then
@@ -295,36 +438,36 @@ EOF
     fi
     created=1
     if ! mv "$scratch/config" "$relay_config" ||
-       ! cp /usr/libexec/device-egress-relay-init "$relay_service" ||
+       ! sed "s|/etc/device-egress/wg-hui/sing-box.json|$relay_config|" /usr/libexec/device-egress-relay-init > "$relay_service" ||
        ! chmod 0755 "$relay_service" || ! "$relay_service" enable || ! "$relay_service" start; then
         result error 'Could not start the local UDP forwarding service.'
         exit
     fi
     changed=1
     if ! uci -q batch >/dev/null <<EOF
-set network.wg_egress=interface
-set network.wg_egress.proto=wireguard
-set network.wg_egress.private_key=$(cat "$base/private.key")
-set network.wg_egress.mtu=1380
-add_list network.wg_egress.addresses=$tunnel/32
-set network.bft_exit_peer=wireguard_wg_egress
-set network.bft_exit_peer.public_key=$key
-set network.bft_exit_peer.endpoint_host=127.0.0.1
-set network.bft_exit_peer.endpoint_port=51874
-set network.bft_exit_peer.route_allowed_ips=0
-set network.bft_exit_peer.persistent_keepalive=25
-add_list network.bft_exit_peer.allowed_ips=0.0.0.0/0
+set network.$outlet=interface
+set network.$outlet.proto=wireguard
+set network.$outlet.private_key=$local_key
+set network.$outlet.mtu=1380
+add_list network.$outlet.addresses=$tunnel/32
+set network.$peer_section=wireguard_$outlet
+set network.$peer_section.public_key=$key
+set network.$peer_section.endpoint_host=127.0.0.1
+set network.$peer_section.endpoint_port=$listen_port
+set network.$peer_section.route_allowed_ips=0
+set network.$peer_section.persistent_keepalive=25
+add_list network.$peer_section.allowed_ips=0.0.0.0/0
 EOF
     then
         result error 'Could not configure the WireGuard interface.'
         exit
     fi
-    if ! uci commit network || ! ubus call network reload >/dev/null || ! ifup wg_egress >/dev/null 2>&1; then
+    if ! uci commit network || ! ubus call network reload >/dev/null || ! ifup "$outlet" >/dev/null 2>&1; then
         result error 'Could not apply the WireGuard interface.'
         exit
     fi
     for attempt in 1 2 3 4 5; do
-        if relay_listening 51874 && [ "$(wg show wg_egress peers 2>/dev/null)" = "$key" ]; then
+        if relay_listening "$listen_port" && [ "$(wg show "$outlet" peers 2>/dev/null)" = "$key" ]; then
             changed=0
             created=0
             result ok ''
@@ -345,6 +488,12 @@ rotate_local_key() (
     "$backend" outlets | cut -d ' ' -f 1 | grep -Fxq "$outlet" ||
         { result error '未找到专用 WG 出口'; exit; }
     lock /var/lock/device-egress.lock || { result error '无法锁定设备出口'; exit; }
+    if [ "$outlet" != wg_egress ] ||
+       "$backend" outlets | awk '$1 != "wg_egress" {found=1} END {exit !found}'; then
+        lock -u /var/lock/device-egress.lock
+        result error 'Key rotation requires coordinating all configured WireGuard egresses.'
+        exit
+    fi
     umask 077
     scratch=$(mktemp -d /tmp/device-egress-rotate.XXXXXX) ||
         { lock -u /var/lock/device-egress.lock; result error '无法创建临时目录'; exit; }
@@ -411,6 +560,9 @@ report_status() {
     tun=0
     ip link show singtun0 >/dev/null 2>&1 && tun=1
     json_add_boolean homeproxy_tun "$tun"
+    json_add_string hp_status "$("$backend" hp-status)"
+    json_add_string ruleset_status "$("$backend" ruleset-status)"
+    json_add_string next_egress "$(next_egress)"
     json_add_array outlets
     while read -r iface table; do
         [ -n "$iface" ] || continue
@@ -425,8 +577,8 @@ report_status() {
         if ! key_format "$public_key"; then
             if [ "$persistent" = 1 ]; then
                 public_key=$(uci -q get "network.$iface.private_key" | wg pubkey 2>/dev/null)
-            elif [ "$iface" = wg_egress ] && [ -r "${relay_config%/*}/private.key" ]; then
-                public_key=$(wg pubkey 2>/dev/null < "${relay_config%/*}/private.key")
+            elif [ "$iface" = wg_egress ]; then
+                public_key=$(shared_private_key | wg pubkey 2>/dev/null)
             fi
         fi
         if key_format "$public_key"; then
@@ -450,7 +602,20 @@ report_status() {
         fi
         json_add_boolean peer_editable "$peer_editable"
         json_add_string relay_listen "$endpoint"
+        if target=$(select_outlet "$iface" && relay_target); then
+            read -r local_port remote_host remote_port <<EOF
+$target
+EOF
+            json_add_object relay
+            json_add_int listen "$local_port"
+            json_add_string address "$remote_host"
+            json_add_int port "$remote_port"
+            json_close_object
+        fi
         json_add_boolean persistent "$persistent"
+        if tunnel_ipv4=$(configured_tunnel_ipv4 "$iface"); then
+            json_add_string tunnel_ipv4 "$tunnel_ipv4"
+        fi
         handshake=$(wg show "$iface" latest-handshakes 2>/dev/null | awk '$2 > last {last=$2} END {print last+0}')
         json_add_int handshake "$handshake"
         json_close_object
@@ -473,13 +638,14 @@ EOF
     fi
     forward=$(nft list chain inet fw4 device_egress_shared_forward 2>/dev/null)
     json_add_array bindings
-    while read -r ip mac dns iface table; do
+    while read -r ip mac dns iface table mode; do
         [ -n "$ip" ] || continue
         json_add_object ''
         json_add_string ip "$ip"
         json_add_string mac "$mac"
         json_add_string dns "$dns"
         json_add_string interface "$iface"
+        json_add_string routing_mode "${mode:-tun}"
         ready=0
         diagnostic=$("$backend" diagnose "$ip" 2>&1) && ready=1
         json_add_string diagnostic "$diagnostic"
@@ -495,7 +661,7 @@ EOF
         json_add_string drops "${drops:-0}"
         json_close_object
     done <<EOF
-$("$backend" bindings)
+$("$backend" bindings --with-mode)
 EOF
     json_close_array
     json_add_array devices
@@ -545,6 +711,92 @@ apply_binding() {
         3) result pending "$message" ;;
         *) result error "$message" ;;
     esac
+}
+
+set_routing_mode() {
+    local ip mode setting message
+    json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request'; return; }
+    json_get_vars ip mode
+    case "$mode" in
+        hp) setting=on ;;
+        tun) setting=off ;;
+        *) result error 'Invalid routing mode'; return ;;
+    esac
+    if message=$("$backend" split-geoip "$ip" "$setting" 2>&1); then
+        result ok ''
+    else
+        result error "$message"
+    fi
+}
+
+ruleset_upload() {
+    local action=$1 root=/tmp/bft-ruleset-uploads stage token kind offset data bytes message
+    umask 077
+    mkdir -p "$root" || { result error 'Could not prepare the upload.'; return; }
+    lock /var/lock/bft-ruleset-upload.lock || { result error 'Could not lock the upload.'; return; }
+    trap 'lock -u /var/lock/bft-ruleset-upload.lock' EXIT
+    if [ "$action" = begin ]; then
+        find "$root" -mindepth 1 -maxdepth 1 -type d -mmin +15 -exec rm -rf {} \; 2>/dev/null || :
+        if [ "$(find "$root" -mindepth 1 -maxdepth 1 -type d | wc -l)" -ge 8 ]; then
+            result error 'Too many pending uploads. Try again in a few minutes.'
+            return
+        fi
+        stage=$(mktemp -d "$root/upload.XXXXXXXXXXXX") || { result error 'Could not prepare the upload.'; return; }
+        json_init
+        json_add_string result ok
+        json_add_string token "${stage##*/}"
+        json_dump
+        return
+    fi
+
+    json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request.'; return; }
+    json_get_vars token kind offset data
+    if ! printf '%s\n' "$token" | grep -Eq '^upload\.[A-Za-z0-9]{12}$' || [ ! -d "$root/$token" ]; then
+        result error 'The upload expired. Select the files and try again.'
+        return
+    fi
+    stage=$root/$token
+    case "$action" in
+        append)
+            case "$kind" in geoip|geosite) ;; *) result error 'Invalid rule set type.'; return ;; esac
+            [ "${#data}" -le 32768 ] && [ -n "$data" ] &&
+                printf '%s' "$data" | ucode -e '
+                    import { stdin, stdout } from "fs";
+                    let decoded = b64dec(stdin.read("all"));
+                    if (decoded == null) exit(1);
+                    stdout.write(decoded);
+                ' > "$stage/chunk" 2>/dev/null ||
+                { result error 'Invalid upload chunk.'; return; }
+            touch "$stage/$kind.srs" || { result error 'Could not write the upload.'; return; }
+            bytes=$(( $(wc -c < "$stage/$kind.srs") + 0 ))
+            if [ "$bytes" != "$offset" ] || [ "$((bytes + $(wc -c < "$stage/chunk")))" -gt 2097152 ]; then
+                result error 'The file exceeds 2 MiB or the upload was interrupted.'
+                return
+            fi
+            if cat "$stage/chunk" >> "$stage/$kind.srs" && touch "$stage"; then
+                result ok ''
+            else
+                result error 'Could not write the upload.'
+            fi
+            ;;
+        commit)
+            if [ ! -s "$stage/geoip.srs" ] || [ ! -s "$stage/geosite.srs" ]; then
+                result error 'Select both SRS files.'
+            elif message=$("$backend" install-rulesets "$stage/geoip.srs" "$stage/geosite.srs" 2>&1); then
+                result ok ''
+            else
+                result error "${message:-Could not save the routing rules.}"
+            fi
+            rm -rf "$stage"
+            ;;
+        cancel) rm -rf "$stage"; result ok '' ;;
+    esac
+}
+
+ruleset_status() {
+    json_init
+    json_add_string state "$("$backend" ruleset-status)"
+    json_dump
 }
 
 valid_subscription_id() {
@@ -624,14 +876,39 @@ save_update_options() (
 fetch_subscription() (
     read_update_options
     if [ "$via" = 1 ]; then
+        [ -n "$proxy" ] || { printf 'proxy'; exit 1; }
         set -- --noproxy '' --proxy "$proxy"
     else
-        set -- --noproxy '*'
+        # --noproxy alone does not bypass transparent policy routing on the host.
+        if status=$(ubus call network.interface.wan status 2>/dev/null); then
+            wan=$(printf '%s' "$status" | jsonfilter -e '@.l3_device' 2>/dev/null)
+        else
+            wan=$(ip -4 route show default table main | awk '/^default / {for(i=1;i<NF;i++) if($i=="dev"){print $(i+1);exit}}')
+        fi
+        case "$wan" in ''|lo|br-lan|singtun*|wg_egress*|*[!a-zA-Z0-9_.@-]*) printf 'wan'; exit 1 ;; esac
+        set -- --noproxy '*' --interface "if!$wan"
     fi
-    printf 'url = "%s"\n' "$url" |
+    rc=0
+    code=$(printf 'url = "%s"\n' "$url" |
         curl -q --config - --proto '=https' --proto-redir '=https' --location --max-redirs 3 \
             --globoff --fail --silent --connect-timeout 5 --max-time 15 --max-filesize 1048576 \
-            --user-agent "$userAgent" --output "$scratch/body" "$@" 2>/dev/null
+            --user-agent "$userAgent" --output "$scratch/body" --write-out '%{http_code}' "$@" 2>/dev/null) || rc=$?
+    case "$rc" in
+        0) return 0 ;;
+        5) reason=proxy ;;
+        6) reason=dns ;;
+        7|97) if [ "$via" = 1 ]; then reason=proxy; else reason=connect; fi ;;
+        22) reason=http-$code ;;
+        28) reason=timeout ;;
+        35) reason=tls ;;
+        45) reason=wan ;;
+        47) reason=redirect ;;
+        60|77) reason=certificate ;;
+        63) reason=size ;;
+        *) reason=curl-$rc ;;
+    esac
+    printf '%s' "$reason"
+    exit 1
 )
 
 read_node_settings() (
@@ -688,7 +965,7 @@ change_subscription() (
     fi
     json_get_vars id revision name url
     json_cleanup
-    if [ -z "$id" ] && [ "$mode" = save ]; then
+    if [ "$mode" = add-node ] || { [ -z "$id" ] && [ "$mode" = save ]; }; then
         id=$(cat /proc/sys/kernel/random/uuid)
     elif ! valid_subscription_id "$id" || ! [ -f "$subscriptions/$id.json" ]; then
         result error '订阅不存在'
@@ -698,6 +975,20 @@ change_subscription() (
         exit
     fi
     file="$subscriptions/$id.json"
+    if [ "$mode" = add-node ]; then
+        revision=$(cat /proc/sys/kernel/random/uuid)
+        if ucode "$subscription_tool" add-node "$scratch/request" "$revision" > "$scratch/new" 2>/dev/null &&
+           mv "$scratch/new" "$file"; then
+            result ok ''
+        else
+            result error 'Enter a name and a valid HY2 node URL with TLS verification enabled.'
+        fi
+        exit
+    fi
+    if [ "$mode" = refresh ] && ucode "$subscription_tool" manual "$file" >/dev/null 2>&1; then
+        result ok ''
+        exit
+    fi
     if [ "$mode" = remove ]; then
         if rm "$file"; then result ok ''; else result error '无法删除订阅'; fi
         exit
@@ -732,8 +1023,8 @@ change_subscription() (
             result error '无法保存订阅设置'
             exit
         fi
-    elif ! fetch_subscription; then
-        result error '无法下载订阅，请检查链接、HTTPS 证书和路由器网络'
+    elif ! reason=$(fetch_subscription); then
+        result error "download:$reason"
         exit
     elif ! ucode "$subscription_tool" refresh "$file" "$scratch/body" "$revision" > "$scratch/new" 2>/dev/null; then
         result error '订阅中没有受支持的 HY2 节点'
@@ -743,7 +1034,7 @@ change_subscription() (
 )
 
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"initializeLocalKey":{},"initializeTunnel":{"id":"String","revision":"String","index":"String","key":"String","address":"String","port":"String","tunnel":"String"},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
+    list:) printf '%s\n' '{"status":{},"rulesetStatus":{},"beginRulesetUpload":{},"appendRulesetUpload":{"token":"String","kind":"String","offset":"String","data":"String"},"commitRulesetUpload":{"token":"String"},"cancelRulesetUpload":{"token":"String"},"initializeLocalKey":{},"addNode":{"name":"String","url":"String"},"initializeTunnel":{"id":"String","revision":"String","index":"String","key":"String","address":"String","port":"String","tunnel":"String","outlet":"String"},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String","outlet":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setRoutingMode":{"ip":"String","mode":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setTunnelAddress":{"outlet":"String","current":"String","tunnel":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String","outlet":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
     schedule:) subscription_schedule ;;
     call:updateOptions) update_options ;;
@@ -757,9 +1048,17 @@ case "${1:-}:${2:-}" in
     call:removeSubscription) change_subscription remove ;;
     call:useSubscriptionNode) update_relay node ;;
     call:bind) apply_binding ;;
+    call:rulesetStatus) ruleset_status ;;
+    call:beginRulesetUpload) ruleset_upload begin ;;
+    call:appendRulesetUpload) ruleset_upload append ;;
+    call:commitRulesetUpload) ruleset_upload commit ;;
+    call:cancelRulesetUpload) ruleset_upload cancel ;;
+    call:setRoutingMode) set_routing_mode ;;
     call:setPeerKey) replace_public_key ;;
     call:setRelayTarget) update_relay target ;;
+    call:setTunnelAddress) set_tunnel_address ;;
     call:rotateLocalKey) rotate_local_key ;;
+    call:addNode) change_subscription add-node ;;
     call:initializeTunnel) initialize_tunnel ;;
     call:initializeLocalKey) initialize_local_key ;;
     call:unbind)

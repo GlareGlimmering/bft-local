@@ -1,5 +1,11 @@
 #!/bin/sh /etc/rc.common
 START=98
 STOP=10
-start() { /usr/sbin/device-egress enable; }
-stop() { /usr/sbin/device-egress disable; }
+start() {
+    /etc/init.d/device-egress-dns start
+    /usr/sbin/device-egress enable
+}
+stop() {
+    /etc/init.d/device-egress-dns stop
+    /usr/sbin/device-egress disable
+}

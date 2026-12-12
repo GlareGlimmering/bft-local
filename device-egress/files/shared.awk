@@ -5,23 +5,35 @@ NF >= 5 {
     dns = $3
     dev = "\"" $4 "\""
     match_device = "iifname \"br-lan\" ether saddr " mac " ip saddr " ip
+    hp = "ct mark & 0x0c000000 == 0x04000000"
     forward[++f] = "iifname \"br-lan\" ip saddr " ip " ether saddr != " mac " counter drop"
     forward[++f] = "iifname \"br-lan\" ether saddr " mac " meta nfproto != ipv4 counter drop"
     forward[++f] = "iifname \"br-lan\" ether saddr " mac " ip saddr != " ip " counter drop"
     if ($6 == "geoip") {
         split_enabled = 1
-        hp = "ct mark & 0x0c000000 == 0x04000000"
+        # Hand port 53 to the existing HomeProxy DNS inbound.
+        hp_dns = match_device " ct status dnat ct original proto-dst 53 meta l4proto { tcp, udp } th dport 5333"
+        dnat[++d] = match_device " meta l4proto { tcp, udp } th dport 53 counter redirect to :5333"
+        input[++i] = hp_dns " counter return"
+        route[++r] = hp_dns " counter meta mark set 0 return"
+        route[++r] = match_device " meta l4proto { tcp, udp } ct original proto-dst 53 counter drop"
         forward[++f] = match_device " " hp " oifname != \"singtun0\" counter drop"
         allow[++a] = match_device " " hp " oifname \"singtun0\" counter accept"
         forward[++f] = match_device " " hp " oifname \"singtun0\" counter return"
         forward[++f] = "iifname \"singtun0\" oifname \"br-lan\" ip daddr " ip " " hp " ct direction reply counter return"
-        # Only new flows are classified. Keep DNS on the existing WG path.
+        # Only new data flows are classified.
         unclassified = match_device " ct state new ct mark & 0x0c000000 == 0"
         route[++r] = unclassified " meta l4proto { tcp, udp } th dport != 53 ip daddr @" geoip_set " ct mark set ct mark | 0x04000000"
+        if (dns_set != "")
+            route[++r] = unclassified " meta l4proto { tcp, udp } th dport != 53 ip saddr . ip daddr @" dns_set " counter ct mark set ct mark | 0x04000000"
         route[++r] = unclassified " ct mark set ct mark | 0x08000000"
         # HomeProxy marks the flow earlier. With no HomeProxy mark, stop here.
         route[++r] = match_device " " hp " meta mark != 0x66 counter drop"
         route[++r] = match_device " " hp " counter return"
+    } else {
+        # Close HP flows when switching to strict mode. New flows use WG.
+        route[++r] = match_device " " hp " counter drop"
+        dnat[++d] = match_device " meta l4proto { tcp, udp } th dport 53 dnat ip to " dns
     }
     forward[++f] = match_device " oifname != " dev " counter drop"
     forward[++f] = "oifname \"br-lan\" ip daddr " ip " iifname != " dev " counter drop"
@@ -29,7 +41,6 @@ NF >= 5 {
     input[++i] = "iifname \"br-lan\" ip saddr " ip " ether saddr != " mac " counter drop"
     input[++i] = "iifname \"br-lan\" ether saddr " mac " meta nfproto ipv4 udp sport 68 udp dport 67 return"
     input[++i] = "iifname \"br-lan\" ether saddr " mac " counter drop"
-    dnat[++d] = match_device " meta l4proto { tcp, udp } th dport 53 dnat ip to " dns
     route[++r] = match_device " meta mark 0x66 counter meta mark set 0"
     print "# device-egress-binding", $1, $2, $3, $4, $5 ($6 == "geoip" ? " geoip" : "")
 }
@@ -52,6 +63,11 @@ END {
             print "        " prefix ","
         close(geoip)
         print "    }"
+        print "}"
+    }
+    if (dns_set != "") {
+        print "set " dns_set " {"
+        print "    type ipv4_addr . ipv4_addr; flags timeout; size 8192; gc-interval 10s;"
         print "}"
     }
     chain("allow", "", allow, a)

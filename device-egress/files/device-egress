@@ -2,7 +2,7 @@
 set -eu
 binding=/etc/nftables.d/86-device-egress-shared.nft
 case "${1:-status}" in
-    bind|apply|replace|bindings|outlets|unbind|diagnose|split-geoip)
+    bind|apply|replace|bindings|outlets|unbind|release-unused|diagnose|split-geoip|hp-status|ruleset-status|install-rulesets)
         exec /usr/libexec/device-egress-shared "$@" ;;
 esac
 

@@ -2,7 +2,21 @@ import { readfile } from 'fs';
 
 const source = json(readfile(ARGV[0]));
 if (type(source?.rules) != 'array')
-    die('Missing GeoIP rules');
+    die('Missing rules');
+
+if (ARGV[1] == 'geosite') {
+    let count = 0;
+    for (let rule in source.rules) {
+        if (type(rule) != 'object' || length(keys(rule)) != 1 || type(rule.domain_suffix) != 'array')
+            die('Expected domain suffix rules');
+        for (let suffix in rule.domain_suffix) {
+            if (type(suffix) != 'string' || suffix == '')
+                die('Invalid domain suffix');
+            if (suffix != '.') count++;
+        }
+    }
+    exit(count > 0 ? 0 : 1);
+}
 
 for (let rule in source.rules) {
     if (type(rule) != 'object' || length(keys(rule)) != 1 || type(rule.ip_cidr) != 'array')

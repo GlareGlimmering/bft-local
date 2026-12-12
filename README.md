@@ -10,58 +10,61 @@ BFT Local runs on the lab router and selects which devices take the experimental
 
 - Discover LAN devices in LuCI and bind them to an egress by IPv4 address and MAC address. Devices can share a WireGuard interface or use separate interfaces.
 - Block external traffic from a bound device when its assigned egress is unavailable. Unbound devices keep their existing routing. The dedicated route currently supports IPv4.
-- Display and copy the local WireGuard public key, check the latest handshake, and edit the BFT Exit public key, IPv4 address, and UDP port.
-- Manage HTTPS subscriptions independently of other routing add-ons. Update them manually or on a schedule, edit HY2 nodes, and select a relay.
+- Copy the **Local public key**, check the latest handshake, and paste the combined BFT Exit configuration when setting up a new route.
+- Manage HTTPS subscriptions independently. Add a HY2 node by URL, edit nodes, and choose an egress per device. Update subscriptions manually or on a schedule.
+- Use TUN mode or hand matching traffic to HomeProxy in HP mode using uploaded GeoIP and GeoSite SRS files.
 
-## Installation
+## Installation or upgrade
 
-See the [v1.0.1-rc.2 release](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.1-rc.2) for the current installation bundle.
+The [v1.0.1-rc.3 prerelease](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.1-rc.3) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
 
-Download the [installation bundle](packages/bftexit-install-1.0.1-rc.2.tar.gz) on a computer and copy it to `/tmp/` on the router via SCP. Run the following as root on an ImmortalWrt router with `opkg`. The bundle verifies and installs all three BFT packages. The router uses its firmware package feeds for system dependencies.
+```sh
+installer=$(mktemp) &&
+wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v1.0.1-rc.3/install.sh &&
+sh "$installer"
+```
+
+If the router cannot download from GitHub, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v1.0.1-rc.3/bftexit-install-v1.0.1-rc.3-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-1.0.1-rc.2.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-v1.0.1-rc.3-aarch64_generic.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
+Both paths use the router's firmware package feeds for system dependencies. The bundle installs `device-egress 0.1.0-12`, `luci-app-device-egress 1.0.1-0.3`, and `bftexit 1.0.1-0.3`. Existing bindings and configuration are reused.
+
 ### Build from source
 
-After installation, search for `bftexit` under **System → Software → Installed**. The experimental packages are distributed by the installer.
-
-This release contains `device-egress 0.1.0-11`, `luci-app-device-egress 1.0.1-0.1`, and `bftexit 1.0.1-0.1`.
-
-Copy the two package directories into `package/` in the ImmortalWrt SDK for your firmware. Select both packages and build them:
+For another architecture, use the ImmortalWrt SDK matching your firmware. Copy `device-egress` and `luci-app-device-egress` into `package/`, enable the SDK's Go package feed, select the packages, and build:
 
 ```sh
 make menuconfig
 make package/device-egress/compile package/luci-app-device-egress/compile V=s
 ```
 
-Copy both packages to the router and install them as root from the same directory:
-
-```sh
-opkg install ./device-egress_0.1.0-11_all.ipk ./luci-app-device-egress_1.0.1-0.1_all.ipk ./bftexit_1.0.1-0.1_all.ipk
-```
+Install the three resulting packages together with `opkg install`.
 
 ## Setup
 
-If WireGuard was just installed and LuCI asks for a reboot, restart the router once to let netifd load the protocol. The views follow the LuCI language setting. English is the fallback and Simplified Chinese is available.
+1. Under **Services → BFT Exit**, copy **Local public key**. Reserve a DHCP address for the test device and disable software and hardware flow offloading.
+2. On **BFT Exit → BFT**, add a peer using that public key and the test device's source IPv4 `/32`. Copy the setup value for BFT Local from **Setup parameters**. Configure the matching Relay route and copy its **Local forwarding target**.
+3. In **Subscriptions**, refresh an HTTPS subscription or add a HY2 node URL from **Nodes**.
+4. Select **Add rule**, choose the device and relay node, then fill in tunnel DNS and paste the two copied values. Apply pending rules, check for a handshake, and open a new connection from the test device.
 
-1. In **Services → BFT Exit**, initialize the local WireGuard key and copy the public key. Reserve a DHCP address for the test device and disable software and hardware flow offloading.
-2. Register that public key and the test device's source IPv4 `/32` in BFT Exit. Open the peer editor to find the assigned tunnel IPv4.
-3. Under **Subscriptions**, add and refresh your subscription. On the **Nodes** tab, choose **Set up WireGuard tunnel** on the desired node. Enter the BFT Exit public key, address and UDP port, plus the assigned tunnel IPv4. The setup writes separate persistent WireGuard and UDP forwarding settings. Existing manually configured interfaces can use the [backend guide](device-egress/README.md).
-4. Add and apply a device binding. Check for a successful handshake and open a new connection from the test device.
+The globe menu switches between English and Simplified Chinese. On a fresh installation, upload both rule sets before enabling HP mode. See the [backend guide](device-egress/README.md) for manually provisioned tunnels.
 
-See the [LuCI guide](luci-app-device-egress/README.md) for more detail.
+### Experimental HomeProxy split
 
-### Experimental IPv4 GeoIP split
+In **Services → BFT Exit → Routing rules**, upload a GeoIP SRS file containing IPv4 CIDRs and a GeoSite SRS file containing domain suffixes. Each file can be up to 2 MiB. BFT checks both files before applying them. Bind a test device to WireGuard, then select HP in the binding row or run `device-egress split-geoip CLIENT_IPV4 on` on the router. This mode requires HomeProxy custom routing with IPv4 TUN on `singtun0`. The DNS observer learns IPv4 addresses from the device's existing UDP DNS answers, up to the DNS TTL or ten minutes. HP mode forwards ordinary port 53 queries to the local HomeProxy DNS inbound on port 5333. HomeProxy resolves those queries using its own DNS rules. TUN mode keeps the device's configured WireGuard DNS path.
 
-Bind a test device to WireGuard first. This RC supports HomeProxy custom routing with IPv4 TUN on `singtun0` and a local `/etc/homeproxy/geoip.srs` consisting of plain CIDR rules. Run `device-egress split-geoip CLIENT_IPV4 on` on the router to hand matching TCP and UDP flows to HomeProxy. New flows to other addresses and DNS traffic to port 53 keep the WireGuard route. HomeProxy applies its own rules to the traffic it receives.
+New TCP and UDP flows to a matching address are handed to HomeProxy, where the current HomeProxy rules select the outbound. Other flows use WireGuard. The observations are scoped to each device. Client-side encrypted DNS, cached lookups and IPv4 addresses shared by several domains can affect the result. The first connection can also reach the classifier before a fresh DNS observation is recorded.
 
-Use new connections to compare a listed destination and an unlisted destination. Each flow keeps its selected path and stops if that path becomes unavailable. Re-run the command to import a new snapshot of the GeoIP file. Run `device-egress split-geoip CLIENT_IPV4 off` to return the device to strict WireGuard routing. Other bindings keep their configured mode.
+Use fresh DNS queries and new connections when comparing paths. Select TUN or use `device-egress split-geoip CLIENT_IPV4 off` to restore strict WireGuard routing for that binding.
 
-This experiment covers IPv4 GeoIP. DNS rules and GeoSite classification for BFT Local are planned for a later iteration.
+### Subscription downloads
+
+By default, subscription downloads use the router's WAN interface. Existing custom download settings are retained. BFT Local verifies HTTPS certificates and keeps the last successful node cache if a refresh fails. Refreshing the cache does not restart existing tunnels.
 
 ## Uninstall
 

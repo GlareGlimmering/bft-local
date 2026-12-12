@@ -2,6 +2,12 @@ import { readfile } from 'fs';
 
 const config = json(readfile(ARGV[0]));
 const inbound = config?.inbounds?.[0];
+const outbound = config?.outbounds?.[0];
+if (length(config?.outbounds) != 1 || outbound?.type != 'hysteria2' ||
+    outbound?.tls?.enabled != true || outbound.tls.insecure || !outbound.tag ||
+    config?.route?.final != outbound.tag || outbound.detour || length(config.route.rules))
+    die('Expected a single TLS-verified HY2 outbound without alternate routes');
+
 if (length(config?.inbounds) != 1 || inbound?.type != 'direct' ||
     inbound?.listen != '127.0.0.1' || type(inbound.listen_port) != 'int' ||
     type(inbound.override_address) != 'string' || type(inbound.override_port) != 'int')

@@ -93,6 +93,11 @@ function matches(node, outbound) {
         (outbound?.obfs?.password || '') == (node?.obfs?.password || '');
 }
 
+function nodeEndpoint(server, port) {
+    const host = index(server, ':') >= 0 ? '[' + server + ']' : server;
+    return sprintf('%s:%d', host, port);
+}
+
 function fingerprint(node) {
     return sha256(sprintf('%J', [node.server, node.port, node.password, node.sni, node.obfs]));
 }
@@ -128,7 +133,18 @@ function editNode(node, input) {
 }
 
 const command = ARGV[0];
-if (command == 'configure') {
+if (command == 'manual') {
+    exit(json(readfile(ARGV[1])).manual ? 0 : 1);
+} else if (command == 'add-node') {
+    const request = json(readfile(ARGV[1]));
+    const name = trim(request.name || '');
+    const url = trim(request.url || '');
+    const node = length(url) <= 4096 && parseNode(url);
+    if (!node || !name || length(name) > 120 || match(name, /[[:cntrl:]]/))
+        die('Invalid HY2 node');
+    node.label = name;
+    print({ name, revision: ARGV[2], manual: true, nodes: [node] });
+} else if (command == 'configure') {
     const previous = readfile(ARGV[1]);
     const stored = previous ? json(previous) : null;
     const url = readfile(ARGV[4]);
@@ -168,6 +184,19 @@ if (command == 'configure') {
         try { outbound = config ? relayOutbound(json(config)) : null; }
         catch (error) {}
     }
+    const outbounds = {};
+    if (outbound)
+        outbounds.wg_egress = outbound;
+    if (command == 'list') {
+        for (let slot = 2; slot <= 9; slot++) {
+            try {
+                const data = readfile(sprintf('/etc/device-egress/wg-hui%d/sing-box.json', slot));
+                const item = data && relayOutbound(json(data));
+                if (item)
+                    outbounds['wg_egress' + slot] = item;
+            } catch (error) {}
+        }
+    }
     const subscriptions = [];
     for (let file in glob(ARGV[1] + '/*.json') || []) {
         const id = match(file, /\/([0-9a-f-]{36})\.json$/)?.[1];
@@ -176,14 +205,19 @@ if (command == 'configure') {
         let subscription;
         try { subscription = json(readfile(file)); }
         catch (error) { continue; }
-        const entry = { id, name: subscription.name, revision: subscription.revision };
+        const entry = { id, name: subscription.name, revision: subscription.revision, manual: !!subscription.manual };
         if (command == 'settings')
             entry.url = subscription.url;
         else
-            entry.nodes = map(subscription.nodes, (node) => ({ label: node.label, active: !!matches(node, outbound) }));
+            entry.nodes = map(subscription.nodes, (node) => ({ label: node.label, endpoint: nodeEndpoint(node.server, node.port), active: !!matches(node, outbound), outlets: filter(keys(outbounds), name => matches(node, outbounds[name])) }));
         push(subscriptions, entry);
     }
-    print({ subscriptions, relay_editable: !!outbound,
+    const endpoints = {};
+    for (let name in keys(outbounds)) {
+        const item = outbounds[name];
+        endpoints[name] = nodeEndpoint(item.server, item.server_port || 443);
+    }
+    print({ subscriptions, endpoints, relay_editable: !!outbound,
         relay_name: outbound ? sprintf('%s:%d', outbound.server, outbound.server_port || 443) : null });
 } else if (command == 'apply') {
     const subscription = json(readfile(ARGV[2]));

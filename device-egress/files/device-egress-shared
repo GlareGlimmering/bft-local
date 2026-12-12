@@ -3,12 +3,56 @@ set -eu
 
 binding=/etc/nftables.d/86-device-egress-shared.nft
 priority=1
+rulesets=/etc/device-egress/rulesets
+
+active_rulesets() {
+    local name
+    name=$(cat "$rulesets/active" 2>/dev/null) || return 1
+    case "$name" in
+        set.*) [ "${name##*/}" = "$name" ] || return 1 ;;
+        *) return 1 ;;
+    esac
+    [ -s "$rulesets/$name/geoip.srs" ] && [ -s "$rulesets/$name/geosite.srs" ] || return 1
+    printf '%s\n' "$rulesets/$name"
+}
 command=${1:-status}
+managed_helper=/usr/libexec/device-egress-managed-outlet
+if [ -r "$managed_helper" ]; then . "$managed_helper"; fi
 case "$command" in
-    apply|bind|replace|unbind|enable|disable|split-geoip)
+    apply|bind|replace|unbind|release-unused|enable|disable|split-geoip|install-rulesets)
         lock /var/lock/device-egress.lock
         scratch=
-        trap 'if [ -n "$scratch" ]; then rm -f "$scratch/old" "$scratch/new" "$scratch/rows" "$scratch/geoip.json" "$scratch/geoip.cidrs"; rmdir "$scratch"; fi; lock -u /var/lock/device-egress.lock' EXIT
+        restore_on_exit=0
+        new_rulesets=
+        previous_rulesets=
+        rulesets_activated=0
+        finish_mutation() {
+            if [ -n "$new_rulesets" ]; then
+                if [ "$rulesets_activated" = 1 ]; then
+                    if [ -n "$previous_rulesets" ]; then
+                        printf '%s\n' "${previous_rulesets##*/}" > "$rulesets/.active" &&
+                            mv -f "$rulesets/.active" "$rulesets/active" || exit 1
+                    else
+                        rm -f "$rulesets/active" || exit 1
+                    fi
+                fi
+                rm -rf "$new_rulesets"
+                rm -f "$rulesets/.active"
+            fi
+            if [ "$restore_on_exit" = 1 ] && ! restore_managed_outlets "$scratch"; then
+                echo 'Tunnel restoration failed. Recovery files:' "$scratch" >&2
+                lock -u /var/lock/device-egress.lock
+                exit 1
+            fi
+            if [ -n "$scratch" ]; then
+                if [ -r "$managed_helper" ]; then discard_managed_outlet_backup "$scratch"; fi
+                rm -f "$scratch/old" "$scratch/new" "$scratch/rows" "$scratch/geoip.json" "$scratch/geoip.cidrs" "$scratch/geosite.json"
+                rmdir "$scratch"
+            fi
+            lock -u /var/lock/device-egress.lock
+        }
+        trap finish_mutation EXIT
+        trap 'exit 1' HUP INT TERM
         ;;
 esac
 
@@ -138,20 +182,22 @@ EOF
 }
 
 save_firewall() {
-    local geoip_set= set_name checksum
+    local geoip_set= dns_set= set_name checksum rule_directory
     if [ -s "$scratch/rows" ]; then
         if awk '$6 == "geoip" { found=1 } END { exit !found }' "$scratch/rows"; then
-            if ! sing-box rule-set decompile -o "$scratch/geoip.json" /etc/homeproxy/geoip.srs ||
-               ! ucode /usr/share/device-egress/geoip.uc "$scratch/geoip.json" > "$scratch/geoip.cidrs" ||
-               [ ! -s "$scratch/geoip.cidrs" ]; then
-                echo 'Could not load the HomeProxy IPv4 GeoIP rule set. Existing rules were kept.' >&2
-                return 1
-            fi
+            rule_directory=$(active_rulesets) ||
+                { echo 'Upload GeoIP and GeoSite files on the Routing rules page first.' >&2; return 1; }
+            read_geoip "$rule_directory/geoip.srs" ||
+                { echo 'Could not load the BFT IPv4 GeoIP rule set.' >&2; return 1; }
             # fw4 flushes rules on reload but may retain set elements.
             checksum=$(sha256sum "$scratch/geoip.cidrs") || return 1
             geoip_set="device_egress_hp_geoip_$(printf '%.16s' "$checksum")"
+            if [ -x /usr/libexec/device-egress-dns ] && [ -s "$rule_directory/geosite.srs" ]; then
+                checksum=$({ awk '$6 == "geoip" {print $1, $2}' "$scratch/rows" | sort; sha256sum < "$rule_directory/geosite.srs"; } | sha256sum)
+                dns_set="device_egress_hp_dns_$(printf '%.16s' "$checksum")"
+            fi
         fi
-        awk -v geoip="$scratch/geoip.cidrs" -v geoip_set="$geoip_set" \
+        awk -v geoip="$scratch/geoip.cidrs" -v geoip_set="$geoip_set" -v dns_set="$dns_set" \
             -f /usr/share/device-egress/shared.awk "$scratch/rows" > "$scratch/new" || return 1
     fi
     if [ -f "$binding" ]; then
@@ -163,10 +209,17 @@ save_firewall() {
         rm -f "$binding" || return 1
     fi
     if fw4 check && fw4 reload; then
-        nft list table inet fw4 | awk '$1 == "set" && $2 ~ /^device_egress_hp_geoip_[0-9a-f]+$/ { print $2 }' |
+        nft list table inet fw4 | awk '$1 == "set" && $2 ~ /^device_egress_hp_(geoip|dns)_[0-9a-f]+$/ { print $2 }' |
             while read -r set_name; do
-                [ "$set_name" = "$geoip_set" ] || nft delete set inet fw4 "$set_name" || :
+                [ "$set_name" = "$geoip_set" ] || [ "$set_name" = "$dns_set" ] || nft delete set inet fw4 "$set_name" || :
             done
+        if [ -x /etc/init.d/device-egress-dns ]; then
+            if [ -n "$dns_set" ]; then
+                /etc/init.d/device-egress-dns restart || logger -t device-egress 'GeoSite observer did not start'
+            else
+                /etc/init.d/device-egress-dns stop || :
+            fi
+        fi
         return 0
     fi
     if [ -e "$scratch/old" ]; then
@@ -178,25 +231,95 @@ save_firewall() {
     return 1
 }
 
+read_geoip() {
+    [ -s "$scratch/geoip.cidrs" ] && return 0
+    rm -f "$scratch/geoip.json"
+    sing-box rule-set decompile -o "$scratch/geoip.json" "$1" &&
+        ucode /usr/share/device-egress/geoip.uc "$scratch/geoip.json" > "$scratch/geoip.cidrs" &&
+        [ -s "$scratch/geoip.cidrs" ]
+}
+
+install_rulesets() {
+    [ "$#" = 2 ] || return 2
+    umask 077
+    mkdir -p "$rulesets"
+    scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
+    new_rulesets=$(mktemp -d "$rulesets/set.XXXXXX")
+    cp "$1" "$new_rulesets/geoip.srs" && cp "$2" "$new_rulesets/geosite.srs" || return 1
+    read_geoip "$new_rulesets/geoip.srs" >/dev/null 2>&1 ||
+        { echo 'GeoIP must be a valid SRS file with IP CIDR rules and at least one IPv4 CIDR.' >&2; return 1; }
+    if ! sing-box rule-set decompile -o "$scratch/geosite.json" "$new_rulesets/geosite.srs" >/dev/null 2>&1 ||
+       ! ucode /usr/share/device-egress/geoip.uc "$scratch/geosite.json" geosite >/dev/null 2>&1; then
+        echo 'GeoSite must be a valid SRS file with domain suffix rules.' >&2
+        return 1
+    fi
+
+    previous_rulesets=$(active_rulesets || :)
+    printf '%s\n' "${new_rulesets##*/}" > "$rulesets/.active" || return 1
+    rulesets_activated=1
+    mv -f "$rulesets/.active" "$rulesets/active" || return 1
+    if printf '%s\n' "$rows" | awk '$6 == "geoip" { found=1 } END { exit !found }'; then
+        printf '%s\n' "$rows" > "$scratch/rows" || return 1
+        if ! save_firewall; then
+            echo 'Could not apply routing rules. The previous rule set was kept.' >&2
+            return 1
+        fi
+    fi
+    new_rulesets=
+    if [ -n "$previous_rulesets" ]; then rm -rf "$previous_rulesets"; fi
+}
+
+hp_status() {
+    if [ ! -x /etc/init.d/homeproxy ]; then
+        echo absent
+    elif ! /etc/init.d/homeproxy status >/dev/null 2>&1; then
+        echo stopped
+    elif ! ip -o link show dev singtun0 2>/dev/null | grep -Eq '(<|,)UP(,|>)' ||
+         ! rules_at 0 | grep -Fxq 'from all fwmark 0x66 lookup 100' ||
+         ! ip -4 route show table 100 | grep -Eq '^default dev singtun0([[:space:]]|$)' ||
+         ! netstat -uln | awk '$1 == "udp" && $4 ~ /:5333$/ {found=1} END {exit !found}'; then
+        echo handoff-unavailable
+    else
+        echo ready
+    fi
+}
+
+hp_ready() {
+    case "$(hp_status)" in
+        ready) return 0 ;;
+        absent) echo 'Install and configure HomeProxy before enabling HP mode.' >&2 ;;
+        stopped) echo 'Start HomeProxy before enabling HP mode.' >&2 ;;
+        handoff-unavailable) echo 'HomeProxy is running, but the BFT handoff is unavailable.' >&2 ;;
+    esac
+    return 1
+}
+
 case "$command" in
-    bindings) bindings | awk 'NF >= 5 {print $1, $2, $3, $4, $5}'; exit ;;
+    hp-status) hp_status; exit ;;
+    ruleset-status)
+        if active_rulesets >/dev/null; then echo ready; else echo missing; fi
+        exit ;;
+    bindings)
+        if [ "${2:-}" = --with-mode ]; then
+            bindings | awk 'NF >= 5 {print $1, $2, $3, $4, $5, ($6 == "geoip" ? "hp" : "tun")}'
+        else
+            bindings | awk 'NF >= 5 {print $1, $2, $3, $4, $5}'
+        fi
+        exit
+        ;;
     outlets) outlets; exit ;;
 esac
 
 rows=$(bindings)
 case "$command" in
+    install-rulesets) shift; install_rulesets "$@" ;;
     split-geoip)
         [ "$#" = 3 ] && valid_ip "$2" && { [ "$3" = on ] || [ "$3" = off ]; } ||
             { echo 'Usage: device-egress split-geoip CLIENT_IPV4 on|off' >&2; exit 2; }
         previous=$(printf '%s\n' "$rows" | awk -v ip="$2" '$1 == ip')
         [ -n "$previous" ] || { echo 'Bind the device to a WireGuard outlet first' >&2; exit 1; }
+        [ "$3" = off ] || hp_ready || exit 1
         check_offload && check_priorities "$rows" || exit 1
-        if [ "$3" = on ]; then
-            [ "$(uci -q get homeproxy.config.routing_mode || :)" = custom ] &&
-                rules_at 0 | grep -Fxq 'from all fwmark 0x66 lookup 100' &&
-                ip -4 route show table 100 | grep -Eq '^default dev singtun0([[:space:]]|$)' ||
-                { echo 'This RC requires HomeProxy custom routing with IPv4 TUN on singtun0' >&2; exit 1; }
-        fi
         scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
         printf '%s\n' "$rows" | awk -v ip="$2" -v mode="$3" '
             $1 != ip { print; next }
@@ -263,6 +386,22 @@ EOF
             delete_route "$ip" "$mac" "$dns" "$dev" "$table"
         done
         ;;
+    release-unused)
+        [ "$#" = 2 ] && [ -r "$managed_helper" ] && is_managed_outlet "$2" ||
+            { echo 'Expected an unused BFT-managed WireGuard egress.' >&2; exit 1; }
+        if printf '%s\n' "$rows" | awk -v dev="$2" '$4 == dev {found=1} END {exit !found}'; then
+            echo 'This WireGuard egress still has device bindings.' >&2
+            exit 1
+        fi
+        umask 077
+        scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
+        restore_on_exit=1
+        if ! stage_managed_outlet "$2" "$scratch/$2"; then
+            echo 'Could not release the unused WireGuard egress.' >&2
+            exit 1
+        fi
+        restore_on_exit=0
+        ;;
     unbind)
         [ -n "$rows" ] || exit 0
         if [ "$#" = 1 ] && [ "$(printf '%s\n' "$rows" | wc -l)" = 1 ]; then
@@ -274,7 +413,20 @@ EOF
         [ -n "$removed" ] || exit 0
         scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
         printf '%s\n' "$rows" | awk -v ip="$2" '$1 != ip && ip != "--all"' > "$scratch/rows"
-        save_firewall
+        if [ -r "$managed_helper" ]; then
+            for dev in $(printf '%s\n' "$removed" | awk 'NF>=5 {print $4}' | sort -u); do
+                if ! awk -v dev="$dev" '$4 == dev {found=1} END {exit !found}' "$scratch/rows" &&
+                    is_managed_outlet "$dev"; then
+                    restore_on_exit=1
+                    if ! stage_managed_outlet "$dev" "$scratch/$dev"; then
+                        echo 'Could not release the WireGuard egress. The device binding was kept.' >&2
+                        exit 1
+                    fi
+                fi
+            done
+        fi
+        save_firewall || { echo 'Could not save the binding change.' >&2; exit 1; }
+        restore_on_exit=0
         while read -r ip mac dns dev table mode; do
             delete_rules "$ip" "$mac" "$dns" "$dev" "$table"
             if ! awk -v dev="$dev" '$4 == dev { found=1 } END { exit !found }' "$scratch/rows"; then
