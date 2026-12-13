@@ -1,22 +1,36 @@
 'use strict';
 'require view';
-'require view.device-egress.widgets-v39 as widgets';
-'require view.device-egress.overview-v41 as overview';
-'require view.device-egress.subscriptions-v39 as subscriptions';
-'require view.device-egress.rulesets-v39 as rulesets';
+'require view.device-egress.widgets-v49 as widgets';
+'require view.device-egress.overview-v49 as overview';
+'require view.device-egress.subscriptions-v49 as subscriptions';
+'require view.device-egress.rulesets-v49 as rulesets';
 
 const pages = { overview, subscriptions, rulesets };
 const tr = widgets.tr;
 
 return view.extend({
+	async load() {
+		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v49.css') });
+		this.style = css;
+		await new Promise((resolve, reject) => {
+			css.onload = resolve;
+			css.onerror = () => {
+				css.remove();
+				reject(new Error(tr('Could not load BFT styles. Reload this page.', '未能加载 BFT 样式，请重新加载页面。')));
+			};
+			document.head.append(css);
+		});
+	},
+
 	render() {
 		const asset = name => L.resource('view/device-egress/' + name);
-		const brand = widgets.brand('BFT Exit', '');
-		const content = E('div', { class: 'bft-page-content' });
+		const brand = widgets.brand('BFT Local', '');
+		const content = E('div', { class: 'bft-page-content' }, [E('p', { role: 'status' }, [tr('Loading…', '正在加载…')])]);
 		const links = [...brand.querySelectorAll('nav a')];
 		const destinations = new Map(Object.keys(pages).map((page, index) => [links[index].pathname, page]));
 		let revision = 0;
 		let activePage;
+
 
 		const show = async (page, href) => {
 			const attempt = ++revision;
@@ -64,12 +78,12 @@ return view.extend({
 			window.removeEventListener('popstate', onLocationChange);
 			widgets.dispose();
 			favicon.remove();
+			this.style?.remove();
 		};
 		onLocationChange();
 
 		return E('div', { class: 'bft-main bft-ui bft-page' }, [
-			E('link', { rel: 'stylesheet', href: asset('editor-v40.css') }),
-			E('div', { class: 'bft-toasts' }), brand, content
+			E('div', { class: 'bft-toasts' }), brand, content, E("small", { class: "bft-version" }, ["BFT Local · 2.0.0-1"])
 		]);
 	},
 

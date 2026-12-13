@@ -8,7 +8,7 @@
     },
     "write": {
       "ubus": {
-        "luci.device-egress": ["beginRulesetUpload", "appendRulesetUpload", "commitRulesetUpload", "cancelRulesetUpload", "bind", "unbind", "setRoutingMode", "setPeerKey", "setRelayTarget", "setTunnelAddress", "rotateLocalKey", "initializeLocalKey", "addNode", "initializeTunnel", "subscriptionSettings", "saveSubscription", "refreshSubscription", "removeSubscription", "useSubscriptionNode", "updateOptions", "saveUpdateOptions", "nodeSettings", "editSubscriptionNode"]
+        "luci.device-egress": ["setHPGuard", "beginRulesetUpload", "appendRulesetUpload", "commitRulesetUpload", "cancelRulesetUpload", "bind", "unbind", "setRoutingMode", "setPeerKey", "setRelayTarget", "setTunnelAddress", "rotateLocalKey", "initializeLocalKey", "addNode", "prepareTunnelKey", "initializeTunnel", "subscriptionSettings", "saveSubscription", "refreshSubscription", "removeSubscription", "useSubscriptionNode", "switchNode", "updateOptions", "saveUpdateOptions", "nodeSettings", "editSubscriptionNode"]
       }
     }
   }

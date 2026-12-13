@@ -1,28 +1,85 @@
 #!/bin/sh
 set -eu
 
-if [ "$#" -ne 1 ] || [ "$1" != uninstall ]; then
-    echo 'Usage: bftexit uninstall' >&2
+case "${1:-}" in
+    version) echo "BFT Local 2.0.0-1"; exit 0 ;;
+    doctor|status)
+        failed=0
+        check() {
+            label=$1; shift
+            if "$@" >/dev/null 2>&1; then echo "OK    $label"
+            else echo "CHECK $label"; failed=1; fi
+        }
+        echo 'BFT Local 2.0.0-1'
+        check 'LuCI menu' grep -q panel-v49 /usr/share/luci/menu.d/luci-app-device-egress.json
+        for file in panel overview widgets subscriptions rulesets; do
+            check "$file" test -s "/www/luci-static/resources/view/device-egress/$file-v49.js"
+        done
+        check CSS test -s /www/luci-static/resources/view/device-egress/editor-v49.css
+        check ACL test -s /usr/share/rpcd/acl.d/luci-app-device-egress.json
+        for tool in wg nft sing-box ip device-egress; do check "$tool" command -v "$tool"; done
+        n=0
+        until ubus -v list luci.device-egress 2>/dev/null | grep -q '"status"' || [ "$n" -ge 3 ]; do n=$((n+1)); sleep 1; done
+        if ubus -v list luci.device-egress | grep -q '"status"'; then echo "OK    RPC"; else echo "CHECK RPC"; failed=1; fi
+        echo "HomeProxy guard: $(/usr/libexec/device-egress-hp-guard status)"
+        echo "Bindings: $(device-egress bindings | wc -l)"
+        echo "Optional HP: $(device-egress hp-status) / SRS: $(device-egress ruleset-status)"
+        exit "$failed" ;;
+    update)
+        [ "$#" -eq 2 ] || { echo 'Usage: bftlocal update vX.Y.Z[-rc.N]'; exit 2; }
+        echo "$2" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || exit 2
+        work=$(mktemp -d)
+        trap 'rm -f "$work/install.sh"; rmdir "$work"' EXIT
+        curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 60 -o "$work/install.sh" "https://raw.githubusercontent.com/GlareGlimmering/bft-local/$2/install.sh"
+        sh "$work/install.sh"; exit 0 ;;
+esac
+purge=0
+if [ "$#" -eq 2 ] && [ "$1" = uninstall ] && [ "$2" = --purge ]; then
+    purge=1
+elif [ "$#" -ne 1 ] || [ "$1" != uninstall ]; then
+    echo 'Usage: bftlocal version | status | doctor | update TAG | uninstall [--purge]' >&2
     exit 2
 fi
 [ "$(id -u)" -eq 0 ] || { echo 'Run this command as root.' >&2; exit 1; }
 
-echo 'This removes BFT Exit from this router and clears its device bindings.'
-echo 'Unbound devices will use their usual routing. Saved keys and subscriptions are kept.'
-printf 'Type UNINSTALL to continue: '
-if ! IFS= read -r answer || [ "$answer" != UNINSTALL ]; then
+echo 'This removes BFT Local from this router and clears its device bindings.'
+confirm=UNINSTALL
+if [ "$purge" = 1 ]; then
+    echo 'Permanently delete local keys, subscriptions, routing rules and device bindings.'
+    confirm=PURGE
+    [ ! -L /etc/device-egress ] || { echo 'Refusing to purge a linked data directory.'; exit 1; }
+else
+    echo 'Unbound devices will use their usual routing. Saved keys and subscriptions are kept.'
+fi
+if [ -f /etc/nftables.d/90-bft-hp-guard.nft ]; then echo 'Uninstall also turns off the BFT-managed HomeProxy kill switch.'; fi
+printf 'Type %s to continue: ' "$confirm"
+if ! IFS= read -r answer || [ "$answer" != "$confirm" ]; then
     echo 'Uninstall cancelled.'
     exit 0
 fi
 
+if [ -f /etc/nftables.d/90-bft-hp-guard.nft ]; then /usr/libexec/device-egress-hp-guard off; fi
 if [ -x /etc/init.d/device-egress ]; then
     /usr/sbin/device-egress unbind --all
     /etc/init.d/device-egress stop
     /etc/init.d/device-egress disable
+fi
+if [ "$purge" = 1 ]; then
+    . /usr/libexec/device-egress-managed-outlet
+    for outlet in $(device-egress outlets | awk '{print $1}'); do
+        if is_managed_outlet "$outlet"; then device-egress release-unused "$outlet"; fi
+    done
+    for f in /etc/device-egress/wg-hui*/sing-box.json /etc/init.d/device-egress-hy2-*; do
+        if [ -e "$f" ]; then echo "Unresolved outlet: $f. Data kept."; exit 1; fi
+    done
 fi
 if opkg list-installed bftexit | grep -q '^bftexit - '; then
     opkg remove bftexit
 fi
 opkg remove luci-app-device-egress
 opkg remove device-egress
-echo 'BFT Exit uninstalled.'
+if [ "$purge" = 1 ]; then
+    rm -rf /etc/device-egress
+    rm -f /tmp/bft-refresh-error-* /var/run/bft-local-subscriptions.day
+fi
+echo 'BFT Local uninstalled.'

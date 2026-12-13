@@ -1,6 +1,6 @@
 {
   "admin/services/device-egress": {
-    "title": "BFT Exit",
+    "title": "BFT Local",
     "order": 11,
     "action": {
       "type": "firstchild"
@@ -12,11 +12,11 @@
     }
   },
   "admin/services/device-egress/overview": {
-    "title": "BFT Exit",
+    "title": "BFT Local",
     "order": 10,
     "action": {
       "type": "view",
-      "path": "device-egress/panel-v41"
+      "path": "device-egress/panel-v49"
     }
   },
   "admin/services/device-egress/subscriptions": {
@@ -24,7 +24,7 @@
     "order": 20,
     "action": {
       "type": "view",
-      "path": "device-egress/panel-v41"
+      "path": "device-egress/panel-v49"
     }
   },
   "admin/services/device-egress/rulesets": {
@@ -32,7 +32,7 @@
     "order": 30,
     "action": {
       "type": "view",
-      "path": "device-egress/panel-v41"
+      "path": "device-egress/panel-v49"
     }
   }
 }

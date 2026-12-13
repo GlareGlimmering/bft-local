@@ -101,10 +101,15 @@ html:has(.bft-page) { scrollbar-gutter: stable; }
 .bft-ui .bft-node-card { border: 1px solid var(--line); background: var(--surface); border-radius: .65rem; margin: 14px 0 0; overflow: hidden; }
 .bft-ui .bft-node-card h4 { margin: 0; padding: 12px 18px; color: var(--subtle); background: var(--raised); font-size: 14px; overflow-wrap: anywhere; }
 .bft-ui .bft-node-card ul { margin: 0; padding: 0; list-style: none; }
-.bft-ui .bft-node-row { grid-template-columns: minmax(0,1fr) 135px 175px; padding: 16px 18px; }
+.bft-ui .bft-node-row { grid-template-columns: minmax(0,1fr) auto auto; padding: 16px 18px; }
 .bft-ui .bft-node-row:last-child { border: none; }
 .bft-ui .bft-node-heading { display: grid; gap: 4px; }
 .bft-ui .bft-node-actions { justify-content: flex-end; }
+.bft-ui .bft-nodes { container-type: inline-size; }
+@container (max-width: 630px) {
+	.bft-ui .bft-node-card .bft-node-row { grid-template-columns: minmax(0,1fr) auto; }
+	.bft-ui .bft-node-card .bft-node-actions { grid-column: 1/-1; justify-content: flex-start; }
+}
 .bft-ui .bft-update-options { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 16px 22px; margin-top: 18px; }
 .bft-ui .bft-update-column { display: grid; gap: 12px; align-content: start; min-width: 0; padding: 14px; background: var(--raised); border: 1px solid var(--line); border-radius: .5rem; }
 .bft-ui .bft-setting-toggle { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 14px; cursor: pointer; }
@@ -170,3 +175,17 @@ body:has(dialog.bft-dialog[open]) { overflow: hidden; }
 	.bft-ui.bft-page { padding: 8px; }
 	.bft-ui .bft-card { padding: 13px; }
 }
+
+.bft-ui .bft-health,.bft-ui .bft-version { display:block; color:var(--subtle); font-size:12px; line-height:1.5; margin-top:5px; font-variant-numeric:tabular-nums }
+.bft-ui .bft-version { text-align:end; padding-inline:8px; }
+.bft-ui .bft-health.good { color:var(--green); }
+.bft-ui .bft-health.warn { color:#aa5707 }
+html[data-bft-theme=dark] .bft-ui .bft-health.warn { color:#ffbf77 }
+.bft-ui .bft-guide { padding:16px; background:var(--tint); border-radius:12px; margin-bottom:20px }
+.bft-ui .bft-guide ol { margin:12px 0; padding-inline-start:22px; line-height:1.8 }
+.bft-ui .bft-guide li { list-style:decimal }
+.bft-ui .bft-card > button + button { margin-inline-start:8px }
+
+.bft-ui .bft-guard-row { display:flex; gap:16px; align-items:center; justify-content:space-between; flex-wrap:wrap; border-top:1px solid var(--control-border); margin-top:24px; padding-top:20px; }
+.bft-ui .bft-guard-row p { font-size:13px; margin-top:5px; }
+.bft-ui small.bft-srs-file { font-variant-numeric:tabular-nums; color:var(--green); }

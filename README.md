@@ -1,10 +1,16 @@
-# BFT Exit for ImmortalWrt
+# BFT Local for ImmortalWrt
 
-![BFT Exit for ImmortalWrt](docs/bft.svg)
+![BFT Local for ImmortalWrt](docs/bft.svg)
 
-BFT Exit for ImmortalWrt is the ImmortalWrt component of Better Fingerprint Transmission. It assigns selected LAN devices to WireGuard experiment routes so their traffic can be compared with a direct baseline at controlled observation points.
+BFT Local for ImmortalWrt is the ImmortalWrt component of Better Fingerprint Transmission. It assigns selected LAN devices to WireGuard experiment routes so their traffic can be compared with a direct baseline at controlled observation points.
 
 BFT Local runs on the lab router and selects which devices take the experimental route. The BFT relay carries their traffic and BFT Exit manages the receiving endpoint.
+
+## Stable v2.0.0
+
+Each new route gets its own Local key. Devices on the same route share that key. Upgrades preserve existing keys, including legacy shared keys. Rotate a legacy key only when you can update the corresponding Exit peer.
+
+BFT Local works with [BFT Exit](https://github.com/GlareGlimmering/bft-exit) or an integrated Exit on the relay. Start with one device and keep an unbound management device available during setup.
 
 ## Features
 
@@ -16,25 +22,27 @@ BFT Local runs on the lab router and selects which devices take the experimental
 
 ## Installation or upgrade
 
-A clean installation starts without device bindings. No legacy bridge is required.
+A clean installation starts without device bindings. Back up the router configuration and BFT data before upgrading. Existing HP bindings need a running HomeProxy TUN and both rule sets. Keep software and hardware flow offloading disabled. The installer reloads firewall4.
 
-The [v1.0.1-rc.4 prerelease](https://github.com/GlareGlimmering/bft-local/releases/tag/v1.0.1-rc.4) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
+On versions that already include the Local updater, run `bftlocal update v2.0.0`. For earlier builds, use the installer below.
+
+The [v2.0.0 stable release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.0.0) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
 
 ```sh
 installer=$(mktemp) &&
-wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v1.0.1-rc.4/install.sh &&
+wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.0.0/install.sh &&
 sh "$installer"
 ```
 
-For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v1.0.1-rc.4/bftexit-install-v1.0.1-rc.4-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
+For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.0.0/bftexit-install-v2.0.0-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-v1.0.1-rc.4-aarch64_generic.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-v2.0.0-aarch64_generic.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
-Both paths use the router's firmware package feeds for system dependencies. The bundle installs `device-egress 0.1.0-13`, `luci-app-device-egress 1.0.1-0.4`, and `bftexit 1.0.1-0.4`. Existing bindings and configuration are reused.
+Both paths use the router's firmware package feeds for system dependencies. The bundle installs `device-egress 0.1.0-15`, `luci-app-device-egress 2.0.0-1`, and `bftexit 2.0.0-1`. Existing bindings and configuration are reused.
 
 ### Build from source
 
@@ -49,18 +57,26 @@ Install the three resulting packages together with `opkg install`.
 
 ## Setup
 
-1. Under **Services → BFT Exit**, copy **Local public key**. Reserve a DHCP address for the test device and disable software and hardware flow offloading.
-2. On **BFT Exit → BFT**, add a peer using that public key and the test device's source IPv4 `/32`. Copy the setup value for BFT Local from **Setup parameters**. Configure the matching Relay route and copy its **Local forwarding target**.
-3. In **Subscriptions**, refresh an HTTPS subscription or add a HY2 node URL from **Nodes**.
-4. Select **Add rule**, choose the device and relay node, then fill in tunnel DNS and paste the two copied values. Apply pending rules, check for a handshake, and open a new connection from the test device.
+1. Reserve a DHCP address for the device. Under **Services → BFT Local → Subscriptions**, refresh an HTTPS subscription or add a HY2 URL on the **Nodes** tab.
+2. Open **Add rule**, select the device and node, and copy the Local public key shown for this route.
+3. In **BFT Exit → BFT**, add a peer using that key, the relay source IPv4 and the device's source IPv4 `/32`. Copy the Local setup from **Setup parameters**. Configure the matching route on Relay and copy its **Local forwarding target**.
+4. Return to Local, enter the tunnel DNS resolver and paste the two copied values. Save, check for a recent handshake and open a new connection from the device.
 
 The globe menu switches between English and Simplified Chinese. On a fresh installation, upload both rule sets before enabling HP mode. See the [backend guide](device-egress/README.md) for manually provisioned tunnels.
 
+### HomeProxy Kill Switch
+
+Open **Services → BFT Local → Routing rules**. Saved file sizes, SHA-256 prefixes, the save time and HP binding count are read back from the router. Uploading a pair leaves existing TUN bindings in TUN mode.
+
+With HomeProxy TUN installed and flow offloading disabled, turn on **HomeProxy Kill Switch** to restrict forwarding from `br-lan`. BFT checks device bindings first. The guard accepts the designated BFT paths and allows `singtun0` through to the remaining firewall rules. Other routed exits are blocked, including secondary LANs. The switch persists across firewall4 reloads and is removed by BFT Local uninstall. Check it with `bftlocal doctor`.
+
+This assumes the test router interface names and an active firewall4 ruleset. Router-originated traffic, HomeProxy DIRECT decisions and periods without firewall rules are outside this guard. Keep a management session available when testing.
+
 ### Experimental HomeProxy split
 
-In **Services → BFT Exit → Routing rules**, upload a GeoIP SRS file containing IPv4 CIDRs and a GeoSite SRS file containing domain suffixes. Each file can be up to 2 MiB. BFT checks both files before applying them. Bind a test device to WireGuard, then select HP in the binding row or run `device-egress split-geoip CLIENT_IPV4 on` on the router. This mode requires HomeProxy custom routing with IPv4 TUN on `singtun0`. The DNS observer learns IPv4 addresses from the device's existing UDP DNS answers, up to the DNS TTL or ten minutes. HP mode forwards ordinary port 53 queries to the local HomeProxy DNS inbound on port 5333. HomeProxy resolves those queries using its own DNS rules. TUN mode keeps the device's configured WireGuard DNS path.
+In **Services → BFT Local → Routing rules**, upload a GeoIP SRS file containing IPv4 CIDRs and a GeoSite SRS file containing domain suffixes. Each file can be up to 2 MiB. BFT checks both files before applying them. Bind a test device to WireGuard, then select HP in the binding row or run `device-egress split-geoip CLIENT_IPV4 on` on the router. This mode requires HomeProxy custom routing with IPv4 TUN on `singtun0`. In HP mode, the router sends GeoSite matches to HomeProxy DNS on loopback port 5333. It records matching IPv4 answers for each client before returning them. Other names use the configured resolver through that device’s BFT tunnel. Strict mode keeps all DNS on BFT. This covers IPv4 TCP and UDP port 53 only. Encrypted browser DNS is outside this policy.
 
-New TCP and UDP flows to a matching address are handed to HomeProxy, where the current HomeProxy rules select the outbound. Other flows use WireGuard. The observations are scoped to each device. Client-side encrypted DNS, cached lookups and IPv4 addresses shared by several domains can affect the result. The first connection can also reach the classifier before a fresh DNS observation is recorded.
+New TCP and UDP flows to a matching address are handed to HomeProxy, where the current HomeProxy rules select the outbound. Other flows use WireGuard. The observations are scoped to each device. Client-side encrypted DNS, cached lookups and IPv4 addresses shared by several domains can affect the result. For ordinary matched DNS queries, BFT updates the address set before returning the answer.
 
 Use fresh DNS queries and new connections when comparing paths. Select TUN or use `device-egress split-geoip CLIENT_IPV4 off` to restore strict WireGuard routing for that binding.
 
@@ -70,8 +86,21 @@ By default, subscription downloads use the router's WAN interface. Existing cust
 
 ## Uninstall
 
-Run `bftexit uninstall` as root on the router and type `UNINSTALL`. The command removes the BFT Exit packages and clears device bindings. Saved keys and subscriptions are kept for reinstall.
+Run `bftexit uninstall` as root on the router and type `UNINSTALL`. The command removes the BFT Local packages and clears device bindings. Saved keys and subscriptions are kept for reinstall.
+
+## Maintenance
+
+Use `bftlocal version`, `bftlocal status` and `bftlocal doctor` to check the installation. The legacy `bftexit` alias is retained on the router. If the menu is missing after an upgrade, sign out of LuCI and back in.
+
+Use `bftlocal uninstall --purge` only to delete managed settings, keys and subscriptions. It requires the confirmation `PURGE`.
+See the optional [offline recovery helper](tools/recovery/README.md) before a reinstall.
+
+### Two relays to the same Exit
+
+For another device on the same route, reuse the existing node and add the device's source /32 to its Exit peer. For a second relay to the same Exit, choose the second node in Add rule. Local automatically prepares its own key. Copy the new Local public key into a new Exit peer. Use the second relay's source address and the new device's /32. Copy that peer's setup back into Local. Each peer needs a unique tunnel IPv4. The Exit public key and UDP port can stay the same.
+
+If two existing routes share a Local key, rotate only the route being moved. All devices on that route will disconnect until its Exit peer is updated. A prepared key is kept on the router for the selected node until setup succeeds.
 
 ## Intended use
 
-BFT Exit for ImmortalWrt is for learning and authorized network experiments only. Follow applicable local laws and use it only on devices and networks you own or have permission to test.
+For learning and authorized research only. Follow local laws and test only devices and networks you own or have permission to use.

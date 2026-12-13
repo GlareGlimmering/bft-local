@@ -4,12 +4,11 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
+
 	"encoding/hex"
 	"flag"
 	"fmt"
 	"log"
-	"net"
 	"net/netip"
 	"os"
 	"os/exec"
@@ -17,19 +16,17 @@ import (
 	"regexp"
 	"strings"
 	"time"
-
-	"golang.org/x/sys/unix"
 )
 
 var setName = regexp.MustCompile(`^device_egress_hp_dns_[0-9a-f]{16}$`)
 
-func readBindings(path string) (map[netip.Addr][6]byte, string, error) {
+func readBindings(path string) (map[netip.Addr]upstream, string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, "", err
 	}
 	defer file.Close()
-	clients := make(map[netip.Addr][6]byte)
+	clients := make(map[netip.Addr]upstream)
 	var set string
 	reader := bufio.NewScanner(file)
 	for reader.Scan() {
@@ -40,7 +37,11 @@ func readBindings(path string) (map[netip.Addr][6]byte, string, error) {
 			if ipErr != nil || !ip.Is4() || macErr != nil || len(mac) != 6 {
 				return nil, "", fmt.Errorf("invalid HP binding")
 			}
-			clients[ip] = [6]byte(mac)
+			resolver, e := netip.ParseAddr(fields[4])
+			if e != nil || !resolver.Is4() || !strings.HasPrefix(fields[5], "wg_egress") {
+				return nil, "", fmt.Errorf("invalid tunnel resolver")
+			}
+			clients[ip] = upstream{fields[5], resolver.String() + ":53"}
 		}
 		if len(fields) == 3 && fields[0] == "set" && setName.MatchString(fields[1]) {
 			set = fields[1]
@@ -48,39 +49,6 @@ func readBindings(path string) (map[netip.Addr][6]byte, string, error) {
 		}
 	}
 	return clients, set, reader.Err()
-}
-
-func openCapture(interfaceName string) (int, error) {
-	iface, err := net.InterfaceByName(interfaceName)
-	if err != nil {
-		return -1, err
-	}
-	// ETH_P_ALL captures both ingress and egress. The socket filter narrows the traffic immediately.
-	protocol := binary.NativeEndian.Uint16([]byte{0, unix.ETH_P_ALL})
-	fd, err := unix.Socket(unix.AF_PACKET, unix.SOCK_RAW|unix.SOCK_CLOEXEC, int(protocol))
-	if err != nil {
-		return -1, err
-	}
-	if err := unix.Bind(fd, &unix.SockaddrLinklayer{Protocol: protocol, Ifindex: iface.Index}); err != nil {
-		unix.Close(fd)
-		return -1, err
-	}
-	// Ethernet/IPv4, UDP, unfragmented, either port 53. A zero-byte verdict drops only the capture copy.
-	filter := []unix.SockFilter{
-		{Code: 0x28, K: 12}, {Code: 0x15, Jf: 11, K: 0x0800},
-		{Code: 0x30, K: 23}, {Code: 0x15, Jf: 9, K: 17},
-		{Code: 0x28, K: 20}, {Code: 0x45, Jt: 7, K: 0x3fff},
-		{Code: 0xb1, K: 14},
-		{Code: 0x48, K: 14}, {Code: 0x15, Jt: 3, K: 53},
-		{Code: 0x48, K: 16}, {Code: 0x15, Jt: 1, K: 53},
-		{Code: 0x06, K: 0}, {Code: 0x06, K: 65535}, {Code: 0x06, K: 0},
-	}
-	program := unix.SockFprog{Len: uint16(len(filter)), Filter: &filter[0]}
-	if err := unix.SetsockoptSockFprog(fd, unix.SOL_SOCKET, unix.SO_ATTACH_FILTER, &program); err != nil {
-		unix.Close(fd)
-		return -1, err
-	}
-	return fd, nil
 }
 
 func remember(set string, client netip.Addr, addresses map[netip.Addr]uint32) error {
@@ -134,35 +102,7 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	fd, err := openCapture(*iface)
-	if err != nil {
-		return err
-	}
-	defer unix.Close(fd)
-	o := observer{domains: domains, clients: clients, pending: make(map[queryKey]query)}
-	frame := make([]byte, 65536)
-	var nextLog time.Time
-	for {
-		n, _, err := unix.Recvfrom(fd, frame, 0)
-		if err == unix.EINTR {
-			continue
-		}
-		if err != nil {
-			return err
-		}
-		packet, ok := decodeFrame(frame[:n])
-		if !ok {
-			continue
-		}
-		now := time.Now()
-		client, addresses := o.inspect(packet, now)
-		if len(addresses) != 0 {
-			if err := remember(set, client, addresses); err != nil && now.After(nextLog) {
-				log.Print("could not update the GeoSite destination set")
-				nextLog = now.Add(time.Minute)
-			}
-		}
-	}
+	return serve(*iface, clients, dispatcher{domains, exchange, func(ip netip.Addr, a map[netip.Addr]uint32) error { return remember(set, ip, a) }})
 }
 
 func main() {

@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v39 as widgets';
+'require view.device-egress.widgets-v49 as widgets';
 
 const tr = widgets.tr;
 
@@ -41,9 +41,16 @@ const rotateLocalKey = rpc.declare({
 	params: ['outlet', 'current'],
 	reject: true
 });
+const switchNode = rpc.declare({
+	object: 'luci.device-egress', method: 'switchNode',
+	params: ['id', 'revision', 'index', 'outlet', 'owner', 'tunnel', 'current', 'key', 'address', 'port', 'previous'], reject: true
+});
+const prepareTunnelKey = rpc.declare({
+	object: 'luci.device-egress', method: 'prepareTunnelKey', params: ['id', 'revision', 'index'], reject: true
+});
 const initializeTunnel = rpc.declare({
 	object: 'luci.device-egress', method: 'initializeTunnel',
-	params: ['id', 'revision', 'index', 'key', 'address', 'port', 'tunnel', 'outlet'], reject: true
+	params: ['id', 'revision', 'index', 'key', 'address', 'port', 'tunnel', 'outlet', 'identity'], reject: true
 });
 const setTunnelAddress = rpc.declare({
 	object: 'luci.device-egress', method: 'setTunnelAddress',
@@ -72,7 +79,7 @@ return baseclass.extend({
 
 	render: function([state, library]) {
 		const body = E('div', { class: 'bft-overview' });
-		let drafts = [];
+		let guideHidden = false;
 		const routingFeedback = new Map();
 		const libraryNodes = () => (library.subscriptions || []).flatMap(source =>
 			source.nodes.map((node, index) => ({
@@ -84,12 +91,12 @@ return baseclass.extend({
 			if (!item) return '';
 			const endpoint = library.endpoints?.[item.interface];
 			const node = libraryNodes().find(node => node.outlets?.includes(item.interface));
-			return [node ? nodeName(node) : item.interface, endpoint].filter(Boolean).join(' · ');
+			return [node ? nodeName(node) : tr('Saved route', '已保存线路'), endpoint].filter(Boolean).join(' · ');
 		};
 		const renderIntoBody = next => {
 			const expanded = body.querySelector('.bft-lan')?.open;
 			dom.content(body, renderStatus(next));
-			if (expanded) body.querySelector('.bft-lan').open = true;
+			if (expanded !== undefined) body.querySelector('.bft-lan').open = expanded;
 		};
 		let busy = false;
 		const refresh = async () => {
@@ -159,7 +166,7 @@ return baseclass.extend({
 				}
 			}, [tr("Copy", "复制")]);
 			const rows = [
-				E('p', { class: 'bft-key-status' + (outlet.up ? ' is-up' : '') }, [(outlet.up ? tr("Interface up", "接口已启动") : tr("Interface down", "接口未启动")) + tr(" \u00b7 Last handshake: ", " · 最近握手 ") +
+				outlet.pending ? E('strong', {}, [tr('New tunnel · Local public key', '新隧道 · Local 公钥')]) : E('p', { class: 'bft-key-status' + (outlet.up ? ' is-up' : '') }, [(outlet.up ? tr("Interface up", "接口已启动") : tr("Interface down", "接口未启动")) + tr(" \u00b7 Last handshake: ", " · 最近握手 ") +
 					(outlet.handshake ? new Date(outlet.handshake * 1000).toLocaleString() : tr("No record", "无记录"))]),
 				E('div', { class: 'bft-public-key' }, [key, copy])
 			];
@@ -308,7 +315,7 @@ return baseclass.extend({
 					if (!outlet)
 						throw new Error(tr('No free WireGuard egress is available.', '没有可用的 WireGuard 出站。'));
 					const result = await initializeTunnel(node.id, node.revision, String(node.index),
-						draft.peer, draft.host, String(draft.port), draft.tunnel, outlet);
+						draft.peer, draft.host, String(draft.port), draft.tunnel, outlet, draft.identity || '');
 					if (result.result !== 'ok') throw new Error(result.message);
 					draft.route = [node.id, node.index, outlet].join(':');
 					draft.outlet = outlet;
@@ -318,11 +325,11 @@ return baseclass.extend({
 					await saveProfile(draft, choice.outlet, choice.outlet.relay, () => next(draft.outlet));
 				}
 			};
-			const openBinding = (original, index, binding) => {
+			const openBinding = (binding) => {
 				if (busy)
 					return;
 				const candidates = binding ? [{ ...binding, source: 'binding' }, ...available] : available;
-				const draft = original ? { ...original } : {
+				const draft = {
 					ip: binding?.ip || '', outlet: binding?.interface || '',
 					dns: binding?.dns || ''
 				};
@@ -366,8 +373,38 @@ return baseclass.extend({
 					type: 'password', class: 'bft-input bft-peer-key', maxlength: 64, autocomplete: 'new-password',
 					spellcheck: 'false', 'aria-describedby': 'bft-exit-setup-help'
 				});
+				const identityBox = E('div', { class: 'bft-fields' });
+				let generation = 0;
+				const prepareIdentity = async choice => {
+					const ticket = ++generation;
+					delete draft.identity;
+					identityBox.hidden = !choice?.setup;
+					dom.content(identityBox, []);
+					if (!choice?.setup) return;
+					dom.content(identityBox, [E('small', { role: 'status' }, [tr('Preparing Local key…', '正在准备线路公钥…')])]);
+					try {
+						const node = choice.node;
+						const response = choice.outlet.interface === 'wg_egress'
+							? { result: 'ok', message: identity.public_key }
+							: await prepareTunnelKey(node.id, node.revision, String(node.index));
+						if (ticket !== generation || choice !== selected()) return;
+						if (response.result !== 'ok' || !response.message) throw new Error(response.message);
+						draft.identity = response.message;
+						dom.content(identityBox, [
+							renderKeys({ public_key: draft.identity, pending: true }, false),
+							E('small', { class: 'bft-hint' }, [tr(
+								'Copy this key to the Exit peer for this route. Paste the peer setup below.',
+								'将此公钥复制到本线路的 Exit Peer，再将该 Peer 的本地配置粘贴到下方。')])
+						]);
+					} catch (e) {
+						if (ticket !== generation) return;
+						dom.content(identityBox, [E('small', { role: 'alert' }, [e.message || tr('Could not prepare key.', '无法准备公钥。')]),
+							E('button', { type: 'button', class: 'bft-button bft-button-kind', click: () => prepareIdentity(choice) }, [tr('Retry', '重试')])]);
+					}
+				};
 				const updateProfile = () => {
 					const choice = selected();
+					prepareIdentity(choice);
 					const showSaved = !!binding && choice?.outlet.interface === binding.interface;
 					const key = draft.peer ?? (showSaved ? choice.outlet.peer_key : '') ?? '';
 					const ipv4 = draft.tunnel ?? (showSaved ? choice.outlet.tunnel_ipv4 : '') ?? '';
@@ -391,6 +428,7 @@ return baseclass.extend({
 				};
 				outlet.addEventListener('change', () => {
 					draft.route = outlet.value;
+					delete draft.identity;
 					draft.outlet = selected()?.outlet.interface || '';
 					delete draft.peer;
 					delete draft.host;
@@ -446,7 +484,22 @@ return baseclass.extend({
 					}
 					const conflict = draft.tunnel && outlets.find(item =>
 						item.interface !== choice?.outlet.interface && item.tunnel_ipv4 === draft.tunnel);
-					if (conflict) {
+					// The edited device may already own this address. Reuse its
+					// interface only when no other device depends on it.
+					const reuse = conflict && choice?.setup && binding?.interface === conflict.interface &&
+						conflict.relay && bindings.filter(item => item.interface === conflict.interface).length === 1;
+					if (choice?.setup && !draft.identity) {
+						showError(tr('Wait for the Local public key before saving.', '请等待线路公钥生成后再保存。'));
+						return;
+					}
+					const duplicate = config && outlets.find(item => item.interface !== choice?.outlet.interface &&
+						item.peer_key === config[1] && item.public_key === choice?.outlet.public_key);
+					if (duplicate && !choice?.setup) {
+						showError(tr('This route still shares the other route’s Local key. Rotate only this route’s key in Local public keys, then create a separate Exit peer.',
+							'此线路仍与另一条线路共用 Local 公钥。请在 Local 公钥区域仅轮换本线路的公钥，再用新公钥创建独立 Exit Peer。'));
+						return;
+					}
+					if (conflict && !reuse) {
 						showError(tr(
 							'Tunnel IPv4 ' + draft.tunnel + ' is already used by ' + conflict.interface +
 							'. For a separate tunnel, assign a different IPv4 on its Exit peer and enter it here.',
@@ -461,40 +514,57 @@ return baseclass.extend({
 						showError(tr('Complete the BFT Exit settings for the new tunnel.', '请填写新隧道的 BFT Exit 参数。'));
 						return;
 					}
-					if (!device || !choice || !draft.dns ||
-						(draft.ip !== binding?.ip && drafts.some(item => item !== original && item.ip === draft.ip))) {
+					if (!device || !choice || !draft.dns) {
 						showError(tr("Select an available device and egress and enter a DNS address.", "请选择可用设备和出站，并填写 DNS。"));
 						return;
 					}
-					if (binding) {
-						if (!choice.setup && sharedFields.some(field => draft[field] !== undefined)) {
-							const affected = bindings.filter(item => item.interface === draft.outlet && item.ip !== binding.ip)
-								.map(item => item.ip);
-							const confirmation = tr("Apply the new shared BFT Exit settings?", "应用新的 BFT Exit 共享配置？") +
-								(affected.length ? tr("\nThis also affects: ", "\n同时影响：") + affected.join(', ') : '');
-							if (!await widgets.confirmAction(tr("Shared egress", "共享出站"), confirmation, tr("Save changes", "保存更改"), false))
-								return;
+					if (reuse) {
+						if (conflict.peer_key !== draft.peer || !await widgets.confirmAction(
+							tr('Keep existing tunnel?', '保留已有隧道？'),
+							tr('This setup belongs to the current peer. Switching its Relay keeps the current Local key. For a new tunnel use a separate peer IPv4.',
+								'该配置属于当前 Peer。仅切换中转将沿用当前线路公钥。要建立新隧道，请填写新 Peer 的独立 IPv4。'),
+							tr('Keep current key', '沿用当前公钥'))) {
+							showError(tr('Use a unique tunnel IPv4 for the new peer.', '请为新 Peer 使用独立的隧道 IPv4。'));
+							return;
 						}
-						const current = [binding.ip, binding.mac, binding.dns, binding.interface].join(' ');
+						if (device.ip !== binding.ip || draft.dns !== binding.dns) {
+							showError(tr('Save device or DNS changes separately before switching nodes.', '请先单独保存设备或 DNS 变更，再切换节点。'));
+							return;
+						}
+						const node = choice.node;
 						return run(control, async () => {
-							let result;
-							await saveRoute(draft, async outlet => {
-								result = await bindDevice(device.ip, device.mac, draft.dns, outlet, current);
-								if (result.result !== 'ok' && result.result !== 'pending')
-									throw new Error(result.message);
-							});
+							const result = await switchNode(node.id, node.revision, String(node.index), conflict.interface,
+								[binding.ip, binding.mac, binding.dns].join(' '), draft.tunnel, conflict.peer_key,
+								draft.peer, draft.host, String(draft.port), conflict.relay.address + ':' + conflict.relay.port);
+							if (result.result !== 'ok') throw new Error(result.message);
 							close();
 							return result;
-						}, undefined, failure => showError(failure.message || tr('Could not save this rule.', '无法保存这条规则。')));
+						}, undefined, failure => showError(failure.message || tr('Could not switch nodes.', '切换节点失败。')));
 					}
-					if (original)
-						drafts[index] = draft;
-					else
-						drafts.push(draft);
-					close();
-					renderIntoBody(data);
+					if (!binding && data.offload) return;
+					if (!choice.setup && sharedFields.some(field => draft[field] !== undefined)) {
+						const affected = bindings.filter(item => item.interface === draft.outlet && item.ip !== binding?.ip)
+							.map(item => item.ip);
+						const confirmation = tr("Apply the new shared BFT Exit settings?", "应用新的 BFT Exit 共享配置？") +
+							(affected.length ? tr("\nThis also affects: ", "\n同时影响：") + affected.join(', ') : '');
+						if (!await widgets.confirmAction(tr("Shared egress", "共享出站"), confirmation, tr("Save changes", "保存更改"), false))
+							return;
+					}
+					if (!binding && (choice.setup || !sharedFields.some(field => draft[field] !== undefined)) && !await widgets.confirmAction(tr('Bind device?', '绑定设备？'),
+						device.ip + tr(' will lose internet access if this route is unavailable.', ' 在该线路不可用时将无法上网。'), tr('Bind', '绑定'), false)) return;
+					const current = binding ? [binding.ip, binding.mac, binding.dns, binding.interface].join(' ') : '';
+					return run(control, async () => {
+						let result;
+						await saveRoute(draft, async outlet => {
+							result = await bindDevice(device.ip, device.mac, draft.dns, outlet, current);
+							if (result.result !== 'ok' && result.result !== 'pending')
+								throw new Error(result.message);
+						});
+						close();
+						return result;
+					}, undefined, failure => showError(failure.message || tr('Could not save this rule.', '无法保存这条规则。')));
 				};
-				const close = widgets.open(original || binding ? tr("Edit rule", "编辑规则") : tr("Add rule", "新增规则"), [
+				const close = widgets.open(binding ? tr("Edit rule", "编辑规则") : tr("Add rule", "新增规则"), [
 					E('h5', { class: 'bft-editor-section' }, ['BFT Local']),
 					E('div', { class: 'bft-fields' }, [
 						E('label', { class: 'bft-field' }, [tr('Device', '设备'), selector]),
@@ -505,13 +575,13 @@ return baseclass.extend({
 						E('h5', { class: 'bft-editor-section' }, ['BFT Relay']),
 						relayFields,
 						E('h5', { class: 'bft-editor-section' }, [tr('BFT Exit / built-in Exit', 'BFT Exit / 内置落地')]),
-						exitFields
+						identityBox, exitFields
 					] : [E('p', { class: 'bft-hint' }, [tr('No nodes available. Add one on the Nodes page.', '暂无可用节点，请先到「节点」页添加。')])]),
 					error,
 					E('div', { class: 'right bft-actions' }, [
 						E('button', { type: 'button', class: 'bft-button bft-button-kind', click: () => close() }, [tr("Cancel", "取消")]),
 						E('button', { type: 'button', class: 'bft-button bft-button-kind bft-button-kind-positive',
-							disabled: !choices.length || (binding && data.offload) || null, click: save }, [binding ? tr("Save", "保存") : tr("Save draft", "保存草稿")])
+							disabled: !choices.length || data.offload || null, click: save }, [tr("Save", "保存")])
 					])
 				]);
 			};
@@ -559,17 +629,27 @@ return baseclass.extend({
 					feedback
 				]);
 			};
+			const statusLine = binding => {
+				const outlet = outlets.find(o => o.interface === binding.interface);
+				const hp = binding.routing_mode === 'hp';
+				const age = outlet?.handshake ? data.observed_at - outlet.handshake : null;
+				const warning = !binding.policy_ready || !outlet?.up || (hp && (data.hp_status !== 'ready' || data.ruleset_status !== 'ready'));
+				const recent = !warning && age !== null && age >= 0 && age < 180;
+				const text = warning ? tr('Check route', '检查线路') : recent ? tr('Recent handshake', '近期握手') :
+					age === null ? tr('Awaiting handshake', '等待握手') : tr('Last handshake · ', '上次握手 · ') + new Date(outlet.handshake * 1000).toLocaleString();
+				return E('small', { class: 'bft-health' + (warning ? ' warn' : recent ? ' good' : '') }, [text]);
+			};
 			const bindingTable = E('div', { class: 'bft-bindings', role: 'table', 'aria-label': tr('Device bindings', '设备绑定') }, [
 				E('div', { class: 'bft-row bft-table-titles', role: 'row' }, [tr("Local IP", "本地 IP"), tr('Device / MAC', '设备 / MAC'), tr("Egress", "出站"), modeLabel, ...(writable ? [tr("Actions", "操作")] : [])]
 					.map(label => E('div', { class: 'bft-th', role: 'columnheader' }, [label]))),
 				...bindings.map(binding => E('div', { class: 'bft-row', role: 'row' }, [
 					E('div', { class: 'bft-td', role: 'cell', 'data-title': tr("Local IP", "本地 IP") }, [copyIP(binding.ip)]),
 					E('div', { class: 'bft-td', role: 'cell', 'data-title': 'MAC' }, [bindingDevice(binding.mac)]),
-					E('div', { class: 'bft-td', role: 'cell', 'data-title': tr("Egress", "出站") }, [bindingName(binding.interface)]),
+					E('div', { class: 'bft-td', role: 'cell', 'data-title': tr("Egress", "出站") }, [bindingName(binding.interface), statusLine(binding)]),
 					E('div', { class: 'bft-td', role: 'cell', 'data-title': modeLabel }, [modeSwitch(binding)]),
 					...(writable ? [E('div', { class: 'bft-td bft-row-actions', role: 'cell' }, [
 						E('button', { type: 'button', class: 'bft-button bft-button-kind bft-button-kind-edit',
-							click: () => openBinding(null, -1, binding) }, [tr("Edit", "编辑")]),
+							click: () => openBinding(binding) }, [tr("Edit", "编辑")]),
 						E('button', { type: 'button', class: 'bft-button bft-button-kind bft-button-kind-negative', click: async event => {
 							const control = event.currentTarget;
 							if (await widgets.confirmAction(tr('Remove binding?', '删除绑定？'), tr("Removing the binding will return ", "删除绑定后，") + binding.ip + tr(" to normal routing. Continue?", " 将恢复普通路由。继续？"), tr('Remove', '删除')))
@@ -580,93 +660,10 @@ return baseclass.extend({
 			]);
 			const controls = [];
 			if (writable) {
-				if (available.length || drafts.length) {
-					drafts.forEach((draft, index) => {
-						controls.push(detail(draft.ip + '/32', E('div', {}, [
-							E('span', {}, [(routeChoices.find(choice => choice.key === draft.route)?.label || bindingName(draft.outlet)) + ' · DNS ' + draft.dns + tr(" \u00b7 Pending ", " · 待应用 ")]),
-							E('button', { type: 'button', class: 'bft-button bft-button-kind',
-								click: () => openBinding(draft, index) }, [tr("Edit draft", "编辑草稿")]),
-							E('button', { type: 'button', class: 'bft-button bft-button-kind', click: () => {
-								if (busy)
-									return;
-								drafts.splice(index, 1);
-								renderIntoBody(data);
-							} }, [tr("Delete draft", "删除草稿")])
-						])));
-					});
-					controls.push(E('button', {
-						type: 'button', class: 'bft-button bft-button-kind',
-						disabled: drafts.length >= available.length || null,
-						click: () => openBinding(null, -1)
+				if (available.length) {
+					controls.push(E('button', { type: 'button', class: 'bft-button bft-button-kind',
+						click: () => openBinding(null)
 					}, [tr("Add rule", "新增规则")]));
-					controls.push(E('button', {
-						type: 'button',
-						class: 'bft-button bft-button-kind bft-button-kind-positive',
-						disabled: data.offload || !drafts.length || !available.length || null,
-						click: async event => {
-							const control = event.currentTarget;
-							const entries = drafts.map(draft => ({
-								draft, device: available.find(device => device.ip === draft.ip)
-							}));
-							if (entries.some(({ draft, device }) => !device || !draft.dns.trim() ||
-								!routeChoices.some(choice => choice.key === draft.route && choice.outlet.interface === draft.outlet)) ||
-								new Set(entries.map(({ device }) => device.mac)).size !== entries.length) {
-								widgets.notify([tr("Choose a different device, an egress and a DNS address for each rule.", "请为每行选择不同的设备、出站，并填写 DNS。")].join(''), 'warning');
-								return;
-							}
-							const setups = entries.filter(({ draft }) => routeChoices.find(choice => choice.key === draft.route)?.setup);
-							const newRoutes = new Set(setups.map(({ draft }) => draft.route));
-							if (newRoutes.size !== setups.length) {
-								widgets.notify([tr('Set up each new egress with one rule, then bind any additional devices.', '每个新出站请先应用一条规则，再绑定其他设备。')].join(''), 'warning');
-								return;
-							}
-							const updates = new Map();
-							for (const { draft } of entries) {
-								if (newRoutes.has(draft.route))
-									continue;
-								for (const field of sharedFields) {
-									if (draft[field] === undefined)
-										continue;
-									const changes = updates.get(draft.outlet) || {};
-									if (changes[field] !== undefined && changes[field] !== draft[field]) {
-										widgets.notify([tr(
-											'Rules using the same egress must agree on the shared BFT Exit settings.',
-											'使用同一出站的规则必须填写一致的 BFT Exit 共享参数。')].join(''), 'warning');
-										return;
-									}
-									changes[field] = draft[field];
-									updates.set(draft.outlet, changes);
-								}
-							}
-							const confirmation = tr("Apply ", "应用 ") + entries.length + tr(" rules? Devices will disconnect if their dedicated egress is unavailable.", " 条规则？设备的专用出站不可用时，该设备将断网。") +
-								(updates.size ? tr(" Shared BFT Exit changes affect all devices on the edited egresses.", " 修改 BFT Exit 共享参数会影响这些出站上的所有设备。") : '');
-							if (!await widgets.confirmAction(tr('Apply rules', '应用规则'), confirmation, tr('Apply', '应用'), false))
-								return;
-							run(control, async () => {
-								for (const { draft, device } of entries) {
-									try {
-										const changes = updates.get(draft.outlet);
-										await saveRoute(changes ? { ...draft, ...changes } : draft, async outlet => {
-											const result = await bindDevice(device.ip, device.mac, draft.dns.trim(), outlet, '');
-											if (result.result !== 'ok' && result.result !== 'pending')
-												throw new Error(result.message);
-											drafts = drafts.filter(item => item !== draft);
-											if (result.result === 'pending')
-												widgets.notify([device.ip + ' · ' + result.message].join(''), 'warning');
-										});
-										if (changes) {
-											updates.delete(draft.outlet);
-											for (const entry of entries.filter(entry => entry.draft.outlet === draft.outlet))
-												for (const field of sharedFields) delete entry.draft[field];
-										}
-									}
-									catch (error) {
-										widgets.notify([device.ip + ' · ' + error.message].join(''), 'error');
-									}
-								}
-							});
-						}
-					}, [tr("Apply pending rules", "应用待保存规则")]));
 				}
 				else {
 					controls.push(E('p', {}, [tr("No LAN devices available for binding.", "暂无可绑定的局域网设备。")]));
@@ -676,8 +673,22 @@ return baseclass.extend({
 			}
 			return [
 				E('div', { class: 'bft-card' }, [
-					E('h3', {}, [tr("Local public key", "Local 公钥")]),
-					...(identity?.public_key ? [renderKeys(identity, writable && outlets.length === 1)] : []),
+					...(!bindings.length && !guideHidden ? [E('div', { class: 'bft-guide' }, [
+						E('strong', {}, [tr('Connect your first device', '连接第一台设备')]),
+						E('ol', {}, [
+							E('li', {}, [tr('Copy the local key below. Add a peer in BFT Exit with this key and the device IP /32.', '复制下方公钥，用它和设备 IP /32 在 BFT Exit 添加 Peer。')]),
+							E('li', {}, [tr('Add a node in Subscriptions. Copy the forwarding target from Relay and the local setup from Exit.', '在订阅中添加节点，从 Relay 复制转发目标，从 Exit 复制本地配置。')]),
+							E('li', {}, [tr('Add a rule, then check the handshake and test a new connection.', '添加规则，检查握手并测试实际连接。')])]),
+						E('button', { type: 'button', class: 'bft-button bft-button-kind', click: () => { guideHidden = true; renderIntoBody(data); } }, [tr('Dismiss','收起')])
+					])] : []),
+					E('h3', {}, [tr("Local public keys", "Local 公钥")]),
+					...outlets.filter(item => item.public_key).flatMap(item => [
+						E('strong', {}, [item.relay ? bindingName(item.interface) + ' · ' + item.tunnel_ipv4 : tr('Default', '默认')]),
+						...(outlets.some(other => other !== item && other.public_key === item.public_key) ?
+							[E('small', { class: 'bft-hint' }, [tr('Legacy shared key. Rotate only when ready to update this Exit peer.',
+								'旧线路共用公钥。轮换后需同步更新本线路的 Exit Peer。')])] : []),
+						renderKeys(item, writable)
+					]),
 					...(!outlets.some(item => item.interface === 'wg_egress' && item.public_key) ? [
 						E('p', {}, [tr("Initialize the local WireGuard key first. The private key stays on the router.", "首次使用时，先初始化本机 WireGuard 密钥。私钥保存在路由器上。")]),
 						...(writable ? [E('button', { type: 'button', class: 'bft-button bft-button-kind',
@@ -685,9 +696,9 @@ return baseclass.extend({
 					] : []),
 					...(!data.relay ? [E('p', {}, [tr("Register the local public key in BFT Exit, then set up the tunnel when adding a device rule.", "将本机公钥添加到 BFT Exit 的 Peer，再在新增设备规则时配置隧道。")])] : [])
 				]),
-				E('details', { class: 'bft-card bft-lan' }, [
+				E('details', { class: 'bft-card bft-lan', open: true }, [
 					E('summary', {}, [tr("LAN devices", "局域网设备") + ' · ' + devices.length]),
-					...(devices.length ? devices.map(device => detail(device.ip, deviceLabel(device) +
+					...(devices.length ? devices.map(device => detail(copyIP(device.ip), deviceLabel(device) +
 						(bindings.some(binding => binding.ip === device.ip && binding.mac === device.mac) ? tr(" \u00b7 Bound", " · 已绑定") : '')))
 						: [E('p', {}, [tr("No LAN devices discovered.", "暂无已发现的局域网设备。")])]),
 					E('button', { type: 'button', class: 'bft-button bft-button-kind',
@@ -696,11 +707,14 @@ return baseclass.extend({
 				E('div', { class: 'bft-card' }, [
 					E('h3', {}, [tr("Device bindings", "设备绑定")]),
 					...(bindings.length ? [E("div", { class: "bft-scroll" }, [bindingTable]), E('p', { class: 'bft-hint' }, [
-						tr("TUN sends external traffic through WireGuard. HP sends DNS and GeoSite or GeoIP matches to HomeProxy. Other traffic uses WireGuard.",
-							"TUN：外网流量走 WireGuard。HP：DNS 和命中 GeoSite 或 GeoIP 的流量交给 HomeProxy，其余走 WireGuard。")
+						tr("HP mode sends GeoSite DNS queries to HomeProxy. All other DNS queries use the assigned BFT tunnel. GeoSite and GeoIP connections use HomeProxy.",
+							"HP 模式下，命中 GeoSite 的域名交给 HomeProxy 解析，其余查询走指定 BFT 隧道。命中 GeoSite 或 GeoIP 的连接交给 HomeProxy。")
 					])] : [E('p', {}, [tr("No device bindings.", "当前没有设备绑定。")])]),
 					E('h3', {}, [tr("Rule editor", "规则编辑")]),
-					E('p', {}, [tr("Drafts stay on this page until you select Apply pending rules.", "新增和编辑草稿只修改本页。点击「应用待保存规则」后，路由器才会写入绑定。")]),
+					E('p', {}, [tr("Each new route gets its own Local key. Devices on the same route share it.", "新线路自动生成独立公钥。同一线路上的设备共用该线路的公钥。")]),
+					E('p', {class: 'bft-hint'}, [
+						'HomeProxy · ' + ({ready: tr('Ready','就绪'), absent: tr('Not installed','未安装'), stopped: tr('Stopped','未运行')}[data.hp_status] || tr('Check handoff','检查交接条件')),
+						'  /  ', tr('Routing rules','分流规则'), ' · ', data.ruleset_status === 'ready' ? tr('Ready','就绪') : tr('Upload GeoIP and GeoSite for HP','HP 模式需上传 GeoIP 和 GeoSite')]),
 					...controls
 				])
 			];

@@ -1,0 +1,63 @@
+#!/bin/sh
+# The BFT device guard (-51) runs first. Only its authorized devices
+# can use managed WG interfaces. Everything else must reach singtun0.
+set -eu
+file=/etc/nftables.d/90-bft-hp-guard.nft
+rules() {
+    cat <<'EOF'
+# Managed by BFT Local
+chain bft_hp_guard {
+    type filter hook forward priority -50; policy accept;
+    iifname "br-lan" oifname "wg_egress*" jump device_egress_allow
+    iifname "br-lan" oifname != { "br-lan", "singtun0" } counter drop
+}
+EOF
+}
+offloaded() {
+    for opt in flow_offloading flow_offloading_hw; do
+        case "$(uci -q get "firewall.@defaults[0].$opt" || :)" in 1|on|yes|true) return 0;; esac
+    done
+    nft list ruleset 2>/dev/null | grep -Eq "flowtable |flow add @"
+}
+live() {
+    chain=$(nft list chain inet fw4 bft_hp_guard 2>/dev/null) || return 1
+    echo "$chain" | grep -q 'hook forward priority -50;' &&
+    echo "$chain" | grep -Fq 'iifname "br-lan" oifname "wg_egress*" jump device_egress_allow' &&
+    echo "$chain" | grep -Eq 'iifname "br-lan" oifname != .*"singtun0".*counter .*drop'
+}
+owned() { [ ! -L "$file" ] && [ -f "$file" ] && rules | cmp -s - "$file"; }
+status() {
+    if [ -e "$file" ] || [ -L "$file" ]; then
+        if ! owned; then echo foreign
+        elif live && ! offloaded; then echo on
+        else echo degraded; fi
+    elif live; then echo degraded
+    else echo off; fi
+}
+case "$1" in
+    status) status; exit 0;;
+    on|off) ;;
+    *) exit 2;;
+esac
+lock /var/lock/device-egress.lock
+work=
+trap 'if [ -n "$work" ]; then rm -f "$work/new" "$work/old"; rmdir "$work"; fi; lock -u /var/lock/device-egress.lock' EXIT
+state=$(status)
+[ "$state" != foreign ] || exit 1
+[ "$state" != "$1" ] || exit 0
+if [ "$1" = on ]; then
+    [ -x /etc/init.d/homeproxy ] && ip link show dev br-lan >/dev/null || exit 1
+    if offloaded; then exit 1; fi
+fi
+work=$(mktemp -d /etc/nftables.d/.bft-guard.XXXXXX)
+if [ -f "$file" ]; then cp -p "$file" "$work/old"; fi
+if [ "$1" = on ]; then
+    rules > "$work/new"
+    mv "$work/new" "$file"
+else
+    rm -f "$file"
+fi
+if fw4 check && fw4 reload && [ "$(status)" = "$1" ]; then exit 0; fi
+if [ -f "$work/old" ]; then mv "$work/old" "$file"; else rm -f "$file"; fi
+fw4 reload || :
+exit 1

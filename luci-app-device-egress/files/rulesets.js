@@ -1,13 +1,14 @@
 'use strict';
 'require baseclass';
 'require rpc';
-'require view.device-egress.widgets-v39 as widgets';
+'require view.device-egress.widgets-v49 as widgets';
 
 const tr = widgets.tr;
 const maxBytes = 2 * 1024 * 1024;
 const chunkSize = 24 * 1024;
 
 const readStatus = rpc.declare({ object: 'luci.device-egress', method: 'rulesetStatus', reject: true });
+const toggleGuard = rpc.declare({ object: 'luci.device-egress', method: 'setHPGuard', params: ['state'], reject: true });
 const begin = rpc.declare({ object: 'luci.device-egress', method: 'beginRulesetUpload', reject: true });
 const append = rpc.declare({ object: 'luci.device-egress', method: 'appendRulesetUpload',
 	params: ['token', 'kind', 'offset', 'data'], reject: true });
@@ -31,23 +32,59 @@ return baseclass.extend({
 	load: readStatus,
 
 	render: function (status) {
-		const inputs = {};
+		const inputs = {}, details = {};
 		const picker = (kind, title, description) => {
 			const input = E('input', { type: 'file', accept: '.srs', required: true });
 			inputs[kind] = input;
-			return E('label', { class: 'bft-field bft-file-picker' }, [title, E('small', {}, [description]), input]);
+			details[kind] = E('small', { class: 'bft-srs-file' });
+			return E('label', { class: 'bft-field bft-file-picker' }, [title, E('small', {}, [description]), details[kind], input]);
 		};
 		const fields = E('div', { class: 'bft-ruleset-fields' }, [
 			picker('geoip', 'GeoIP', tr('IP CIDR rules with IPv4 entries', '包含 IPv4 的 IP CIDR 规则')),
 			picker('geosite', 'GeoSite', tr('Domain suffix rules', '域名后缀规则'))
 		]);
 		const state = E('p', { role: 'status' });
+		const writable = L.hasViewPermission();
+		const guard = E('div', { class: 'bft-guard-row' });
 		const showState = () => {
-			state.textContent = status.state === 'ready' ? tr('Both rule sets are active.', '两份规则集均已生效。')
-				: tr('Upload both files to enable HP routing mode.', '请先上传两份文件，再启用 HP 分流模式。');
+			const ready = status.state === 'ready' && status.geoip && status.geosite;
+			const date = status.saved ? new Date(status.saved * 1000).toLocaleString() : '';
+			state.textContent = ready ? tr('Saved on router', '已保存在路由器') + ' · ' + date +
+				tr(' · Devices in HP mode: ', ' · HP 模式设备数：') + status.hp_count :
+				tr('Upload both files to enable HP routing mode.', '请先上传两份文件，再启用 HP 分流模式。');
+			for (const kind of Object.keys(inputs)) {
+				const info = status[kind];
+				details[kind].textContent = info ? kind + '.srs · ' + info.bytes.toLocaleString() + ' B · SHA256 ' + info.sha256.slice(0, 12) : tr('Not saved', '未保存');
+				details[kind].title = info?.sha256 || '';
+			}
+			const on = status.guard === 'on';
+			const missing = status.hp === 'absent';
+			const label = on ? tr('Turn off', '关闭') : status.guard === 'degraded' ? tr('Repair', '修复') : tr('Turn on', '开启');
+			const message = on ? tr('On · LAN forwarding is restricted to BFT and HomeProxy TUN.', '已开启 · 局域网外网转发仅允许 BFT 和 HomeProxy TUN。') :
+				status.guard === 'foreign' ? tr('Unmanaged firewall file. Changes blocked.', '检测到非本插件管理的防火墙文件，禁止覆盖。') :
+				status.guard === 'degraded' ? tr('Check firewall rules and flow offloading.', '请检查防火墙和流量分载状态。') :
+				missing ? tr('Install HomeProxy first.', '请先安装 HomeProxy。') :
+				tr('Off · Unbound devices may fall back to WAN.', '已关闭 · 未绑定设备可能回退至 WAN。');
+			const button = E('button', { type: 'button', class: 'bft-button bft-button-kind' + (on ? '' : ' bft-button-kind-positive'),
+				disabled: (!on && missing) || status.guard === 'foreign' || null,
+				click: async () => {
+					if (!await widgets.confirmAction('HomeProxy Kill Switch', on ?
+						tr('Unbound devices may connect directly to WAN if HomeProxy stops.', '关闭后，HomeProxy 停止时未绑定设备可能直出 WAN。') :
+						tr('All devices on br-lan will lose direct WAN forwarding. Unbound devices need HomeProxy TUN. Router management stays available.', '将阻止 br-lan 设备直出 WAN。未绑定设备需要 HomeProxy TUN 才能上网。此开关不拦截路由器管理请求。'), label, on)) return;
+					button.disabled = true;
+					try {
+						const result = await toggleGuard(on ? 'off' : 'on');
+						status = await readStatus();
+						showState();
+						if (result.result !== 'ok' || status.guard !== (on ? 'off' : 'on')) throw new Error();
+					} catch (_) {
+						widgets.notify(tr('Check firewall4, flow offloading and HomeProxy. Reload to verify.', '请检查 firewall4、流量分载和 HomeProxy，刷新确认实际状态。'), 'error');
+					} finally { button.disabled = false; }
+				}
+			}, [label]);
+			guard.replaceChildren(E('div', {}, [E('strong', {}, ['HomeProxy Kill Switch']), E('p', {}, [message])]), ...(writable ? [button] : []));
 		};
 		showState();
-		const writable = L.hasViewPermission();
 		const save = E('button', { type: 'submit', class: 'bft-button bft-button-kind-save', disabled: true },
 			[tr('Save rule sets', '保存规则集')]);
 		const updateButton = () => {
@@ -77,8 +114,10 @@ return baseclass.extend({
 				}
 				await checked(commit(token));
 				token = null;
+				status = await readStatus();
+				if (status.state !== 'ready' || files.some(([kind, file]) => status[kind]?.bytes !== file.size))
+					throw new Error(tr('Could not verify saved rule sets. Reload to check.', '无法确认规则集已保存，请刷新检查。'));
 				form.reset();
-				status = { state: 'ready' };
 				showState();
 				widgets.notify(tr('Routing rules saved.', '分流规则已保存。'));
 			} catch (error) {
@@ -89,10 +128,10 @@ return baseclass.extend({
 				save.removeAttribute('aria-busy');
 				updateButton();
 			}
-		} }, [fields, E('div', { class: 'bft-actions bft-ruleset-actions' }, [E('small', {}, [tr('Up to 2 MiB per file', '每份文件不超过 2 MiB')]), save])]);
+		} }, [fields, E('div', { class: 'bft-actions bft-ruleset-actions' }, [E('small', {}, [tr('Replace both files · Up to 2 MiB per file', '同时替换两份文件 · 每份不超过 2 MiB')]), save])]);
 		return E('section', { class: 'bft-card bft-rulesets' }, [
 			E('h3', {}, [tr('Routing rule sets', '分流规则集')]),
-			state, ...(writable ? [form] : [])
+			state, ...(writable ? [form] : []), guard
 		]);
 	}
 });

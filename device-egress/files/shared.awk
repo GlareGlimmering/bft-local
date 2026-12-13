@@ -10,13 +10,13 @@ NF >= 5 {
     forward[++f] = "iifname \"br-lan\" ether saddr " mac " meta nfproto != ipv4 counter drop"
     forward[++f] = "iifname \"br-lan\" ether saddr " mac " ip saddr != " ip " counter drop"
     if ($6 == "geoip") {
-        split_enabled = 1
-        # Hand port 53 to the existing HomeProxy DNS inbound.
-        hp_dns = match_device " ct status dnat ct original proto-dst 53 meta l4proto { tcp, udp } th dport 5333"
-        dnat[++d] = match_device " meta l4proto { tcp, udp } th dport 53 counter redirect to :5333"
-        input[++i] = hp_dns " counter return"
-        route[++r] = hp_dns " counter meta mark set 0 return"
+        query = match_device " meta l4proto { tcp, udp } th dport 5354 ct status dnat ct original proto-dst 53"
+        dnat[++d] = match_device " meta l4proto { tcp, udp } th dport 53 counter redirect to :5354"
+        route[++r] = query " counter meta mark set 0 return"
+        input[++i] = query " counter return"
+        # Reject stale conntrack translations from before the mode change.
         route[++r] = match_device " meta l4proto { tcp, udp } ct original proto-dst 53 counter drop"
+        split_enabled = 1
         forward[++f] = match_device " " hp " oifname != \"singtun0\" counter drop"
         allow[++a] = match_device " " hp " oifname \"singtun0\" counter accept"
         forward[++f] = match_device " " hp " oifname \"singtun0\" counter return"
@@ -31,9 +31,9 @@ NF >= 5 {
         route[++r] = match_device " " hp " meta mark != 0x66 counter drop"
         route[++r] = match_device " " hp " counter return"
     } else {
+        dnat[++d] = match_device " meta l4proto { tcp, udp } th dport 53 counter dnat ip to " dns
         # Close HP flows when switching to strict mode. New flows use WG.
         route[++r] = match_device " " hp " counter drop"
-        dnat[++d] = match_device " meta l4proto { tcp, udp } th dport 53 dnat ip to " dns
     }
     forward[++f] = match_device " oifname != " dev " counter drop"
     forward[++f] = "oifname \"br-lan\" ip daddr " ip " iifname != " dev " counter drop"

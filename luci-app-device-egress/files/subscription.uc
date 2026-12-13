@@ -149,13 +149,17 @@ if (command == 'manual') {
     const stored = previous ? json(previous) : null;
     const url = readfile(ARGV[4]);
     const nodes = stored?.url == url ? stored.nodes : [];
-    print({ name: ARGV[2], revision: ARGV[3], url, nodes });
+    print({ name: ARGV[2], revision: ARGV[3], url, nodes,
+        updated: stored?.url == url ? stored.updated : null,
+        previousCount: stored?.url == url ? stored.previousCount : null });
 } else if (command == 'refresh') {
     const stored = json(readfile(ARGV[1]));
     const edits = {};
     for (let node in stored.nodes)
         if (node.original)
             edits[node.original] = node;
+    stored.previousCount = length(stored.nodes);
+    stored.updated = time();
     stored.nodes = map(parseSubscription(readfile(ARGV[2])), node => edits[fingerprint(node)] || node);
     stored.revision = ARGV[3];
     print(stored);
@@ -167,7 +171,20 @@ if (command == 'manual') {
     const stored = json(readfile(ARGV[1]));
     const request = json(readfile(ARGV[2]));
     const node = selected(stored, request.revision, request.index);
-    stored.nodes[int(request.index)] = editNode(node, request);
+    if (request.url != null) {
+        const url = trim(request.url);
+        if (!stored.manual || length(stored.nodes) != 1 || length(url) > 4096 || match(url, /[[:cntrl:]]/))
+            die('Invalid manual node replacement');
+        const replacement = parseNode(url);
+        if (!replacement)
+            die('Invalid HY2 URL');
+        replacement.label = node.label;
+        stored.nodes[0] = replacement;
+    } else {
+        stored.nodes[int(request.index)] = editNode(node, request);
+    }
+    if (stored.manual)
+        stored.name = stored.nodes[0].label;
     stored.revision = ARGV[3];
     print(stored);
 } else if (command == 'url') {
@@ -205,9 +222,12 @@ if (command == 'manual') {
         let subscription;
         try { subscription = json(readfile(file)); }
         catch (error) { continue; }
-        const entry = { id, name: subscription.name, revision: subscription.revision, manual: !!subscription.manual };
+        const entry = { id, updated: subscription.updated, previousCount: subscription.previousCount, count: length(subscription.nodes), name: subscription.name, revision: subscription.revision, manual: !!subscription.manual };
         if (command == 'settings')
-            entry.url = subscription.url;
+            {
+                entry.url = subscription.url;
+                entry.failed = int(readfile('/tmp/bft-refresh-error-' + id) || '0');
+            }
         else
             entry.nodes = map(subscription.nodes, (node) => ({ label: node.label, endpoint: nodeEndpoint(node.server, node.port), active: !!matches(node, outbound), outlets: filter(keys(outbounds), name => matches(node, outbounds[name])) }));
         push(subscriptions, entry);

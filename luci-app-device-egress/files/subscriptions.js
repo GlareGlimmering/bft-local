@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v39 as widgets';
+'require view.device-egress.widgets-v49 as widgets';
 
 const tr = widgets.tr;
 
@@ -19,6 +19,10 @@ const readNode = rpc.declare({
 const saveNode = rpc.declare({
 	object: 'luci.device-egress', method: 'editSubscriptionNode',
 	params: ['id', 'revision', 'index', 'label', 'server', 'port', 'password', 'sni', 'obfs', 'obfsPassword'], reject: true
+});
+const replaceManual = rpc.declare({
+	object: 'luci.device-egress', method: 'editSubscriptionNode',
+	params: ['id', 'revision', 'index', 'url'], reject: true
 });
 const saveSource = rpc.declare({
 	object: 'luci.device-egress', method: 'saveSubscription', params: ['id', 'revision', 'name', 'url'], reject: true
@@ -168,12 +172,20 @@ return baseclass.extend({
 			};
 			const remove = async source => {
 				if (await widgets.confirmAction(source.manual ? tr('Delete node?', '删除节点？') : tr('Delete subscription?', '删除订阅？'),
-					source.name + ' · ' + (source.manual ? tr('This saved node will be removed.', '将删除此手动节点。') :
+					source.name + ' · ' + (source.manual ? tr('Remove this node from the library? Existing bindings keep their current connection settings.', '仅从节点库删除。已有设备绑定仍使用当前连接配置。') :
 						tr('Cached nodes will be removed. Running routes stay unchanged.', '将删除缓存节点，正在运行的线路保持不变。')), tr('Delete', '删除')))
 					await settled(() => requireOK(removeSource(source.id, source.revision)));
 			};
 			const renderSource = source => E('div', { class: 'bft-subscription-row' }, [
-				E('strong', { class: 'bft-subscription-name' }, [source.name]),
+				E('div', { class: 'bft-subscription-name' }, [
+					E('strong', {}, [source.name]),
+					E('small', { class: 'bft-health' }, [
+						tr('Nodes: ', '节点数：') + source.count + (source.previousCount != null && source.count !== source.previousCount ?
+							' (' + (source.count > source.previousCount ? '+' : '') + (source.count - source.previousCount) + ')' : ''),
+						source.updated ? ' · ' + tr('Last success ', '上次成功 ') + new Date(source.updated * 1000).toLocaleString() : tr(' · No update recorded',' · 暂无更新时间')
+					]),
+					...(source.failed ? [E('small', {class:'bft-health warn'}, [tr('Refresh failed · ', '更新失败 · ') + new Date(source.failed * 1000).toLocaleString()])] : [])
+				]),
 				E('div', { class: 'bft-subscription-url' }, [source.url]),
 				E('div', { class: 'bft-subscription-controls' }, [
 					button(tr('Edit', '编辑'), () => editSource(source)),
@@ -214,7 +226,7 @@ return baseclass.extend({
 						}
 					}
 				}, [
-					E('div', { class: 'bft-fields' + (fields.length === 2 ? ' bft-single' : '') }, fields.map(([label, input]) =>
+					E('div', { class: 'bft-fields' + (fields.length <= 2 ? ' bft-single' : '') }, fields.map(([label, input]) =>
 						E('label', { class: 'bft-field' }, [E('span', {}, [label]), input]))),
 					...extra, error, E('div', { class: 'bft-actions' }, [button(tr('Cancel', '取消'), () => close()), submit])
 				]);
@@ -227,6 +239,24 @@ return baseclass.extend({
 					placeholder: 'hysteria2://…', spellcheck: 'false', autocomplete: 'off', required: true });
 				nodeDialog(tr('Add node', '添加节点'), [[tr('Name', '名称'), name], [tr('Node URL', '节点 URL'), url]],
 					tr('Save', '保存'), () => requireOK(addNode(name.value.trim(), url.value.trim())));
+			};
+			const overwriteNode = (source, node, index) => {
+				const url = E('input', { type: 'password', class: 'bft-input', maxlength: 4096,
+					spellcheck: 'false', autocomplete: 'new-password', required: true });
+				const help = tr('Paste one hysteria2:// or hy2:// link. The node name stays the same.',
+					'粘贴一条 hysteria2:// 或 hy2:// 链接，保留当前节点名。');
+				nodeDialog(tr('Overwrite node', '覆盖节点') + ' · ' + node.label,
+					[[tr('New HY2 link', '新的 HY2 链接'), url]], tr('Overwrite', '确认覆盖'), async () => {
+						const value = url.value.trim();
+						if (!/^(hysteria2|hy2):\/\//.test(value) || /[\r\n]/.test(value)) throw new Error(help);
+						const result = await replaceManual(source.id, source.revision, String(index), value);
+						if (result.result !== 'ok')
+							throw new Error(result.message === '节点参数无效或节点列表已更新' ?
+								tr('Check the HY2 link and TLS verification. The original node was kept.', '请检查 HY2 链接及 TLS 验证设置。已保留原节点。') : downloadError(result.message));
+					}, [E('p', { class: 'bft-hint' }, [help]),
+						...(node.outlets?.length ? [E('p', { class: 'bft-hint' }, [
+							tr('Existing bindings stay unchanged. Select this node again in Device bindings to switch.',
+								'现有绑定保持不变。请在设备绑定中重新选择此节点以切换线路。')])] : [])]);
 			};
 			const optionsForm = () => {
 				const auto = E('input', { type: 'checkbox' });
@@ -324,10 +354,13 @@ return baseclass.extend({
 						...(node.endpoint ? [E('span', { class: 'bft-node-endpoint' }, [node.endpoint])] : [])
 					]),
 					E('span', { class: 'bft-node-status' + (active ? ' bft-node-active' : '') },
-						[active ? tr('In use', '使用中') : tr('Available', '可选用')]),
+						[active ? tr('In use · ', '已选用 · ') + (status.bindings || []).filter(b => node.outlets.includes(b.interface)).length + tr(' devices', ' 台设备') : tr('Available', '可选用')]),
 					...(settings ? [E('div', { class: 'bft-node-actions' }, [
 						button(tr('Edit', '编辑'), () => editNode(source, index), 'edit'),
-						...(source.manual && !active ? [button(tr('Delete', '删除'), () => remove(source), 'negative')] : [])
+						...(source.manual ? [
+							button(tr('Delete', '删除'), () => remove({ ...source, name: node.label }), 'negative'),
+							button(tr('Overwrite', '覆盖'), () => overwriteNode(source, node, index), 'edit')
+						] : [])
 					])] : [])
 				]);
 			};

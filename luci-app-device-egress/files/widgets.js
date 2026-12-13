@@ -58,7 +58,7 @@ function brand(title, currentPage) {
         if (event.relatedTarget && !picker.contains(event.relatedTarget)) picker.open = false;
     });
     const pages = [
-        ['overview', 'BFT Exit'],
+        ['overview', 'BFT Local'],
         ['subscriptions', tr('Subscriptions', '订阅')],
         ['rulesets', tr('Routing rules', '分流规则')]
     ];
@@ -67,7 +67,7 @@ function brand(title, currentPage) {
             E('h2', {}, [E('img', { src: L.resource('view/device-egress/logo.svg'), alt: '', width: 38, height: 38 }), title]),
             picker
         ]),
-        E('nav', { class: 'bft-view-nav', 'aria-label': 'BFT Exit' }, pages.map(([page, name]) =>
+        E('nav', { class: 'bft-view-nav', 'aria-label': 'BFT Local' }, pages.map(([page, name]) =>
             E('a', { href: L.url('admin', 'services', 'device-egress', page),
                 'aria-current': page === currentPage ? 'page' : null }, [name])))
     ]);

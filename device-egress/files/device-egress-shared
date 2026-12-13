@@ -195,6 +195,9 @@ save_firewall() {
             if [ -x /usr/libexec/device-egress-dns ] && [ -s "$rule_directory/geosite.srs" ]; then
                 checksum=$({ awk '$6 == "geoip" {print $1, $2}' "$scratch/rows" | sort; sha256sum < "$rule_directory/geosite.srs"; } | sha256sum)
                 dns_set="device_egress_hp_dns_$(printf '%.16s' "$checksum")"
+            else
+                echo 'HP mode requires the split DNS service and a GeoSite rule set.' >&2
+                return 1
             fi
         fi
         awk -v geoip="$scratch/geoip.cidrs" -v geoip_set="$geoip_set" -v dns_set="$dns_set" \
@@ -215,7 +218,7 @@ save_firewall() {
             done
         if [ -x /etc/init.d/device-egress-dns ]; then
             if [ -n "$dns_set" ]; then
-                /etc/init.d/device-egress-dns restart || logger -t device-egress 'GeoSite observer did not start'
+                /etc/init.d/device-egress-dns restart || logger -t device-egress 'Split DNS did not start'
             else
                 /etc/init.d/device-egress-dns stop || :
             fi
@@ -276,8 +279,7 @@ hp_status() {
         echo stopped
     elif ! ip -o link show dev singtun0 2>/dev/null | grep -Eq '(<|,)UP(,|>)' ||
          ! rules_at 0 | grep -Fxq 'from all fwmark 0x66 lookup 100' ||
-         ! ip -4 route show table 100 | grep -Eq '^default dev singtun0([[:space:]]|$)' ||
-         ! netstat -uln | awk '$1 == "udp" && $4 ~ /:5333$/ {found=1} END {exit !found}'; then
+         ! ip -4 route show table 100 | grep -Eq '^default dev singtun0([[:space:]]|$)'; then
         echo handoff-unavailable
     else
         echo ready

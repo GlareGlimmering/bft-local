@@ -1,10 +1,10 @@
 package main
 
 import (
+	"errors"
 	"net/netip"
 	"strings"
 	"testing"
-	"time"
 
 	"golang.org/x/net/dns/dnsmessage"
 )
@@ -18,9 +18,6 @@ func TestObserveMatchedAnswer(t *testing.T) {
 		t.Fatal("suffix must match on a label boundary")
 	}
 	client := netip.MustParseAddr("192.0.2.10")
-	resolver := netip.MustParseAddr("192.0.2.53")
-	mac := [6]byte{2, 1, 1, 1, 1, 1}
-	o := observer{domains: domains, clients: map[netip.Addr][6]byte{client: mac}, pending: make(map[queryKey]query)}
 	name := dnsmessage.MustNewName("My.Example.Test.")
 	alias := dnsmessage.MustNewName("cdn.other.test.")
 	message := dnsmessage.Message{
@@ -35,8 +32,7 @@ func TestObserveMatchedAnswer(t *testing.T) {
 		}
 		return data
 	}
-	query := dnsPacket{src: client, dst: resolver, srcPort: 10024, dstPort: 53, srcMAC: mac, payload: pack()}
-	reply := dnsPacket{src: resolver, dst: client, srcPort: 53, dstPort: 10024, dstMAC: mac}
+	query := pack()
 	answer := [4]byte{203, 0, 113, 94}
 	message.Response = true
 	message.Answers = []dnsmessage.Resource{
@@ -44,23 +40,51 @@ func TestObserveMatchedAnswer(t *testing.T) {
 		{Header: dnsmessage.ResourceHeader{Name: name, Class: dnsmessage.ClassINET, TTL: 30}, Body: &dnsmessage.CNAMEResource{CNAME: alias}},
 		{Header: dnsmessage.ResourceHeader{Name: dnsmessage.MustNewName("unrelated.test."), Class: dnsmessage.ClassINET, TTL: 120}, Body: &dnsmessage.AResource{A: [4]byte{203, 0, 113, 95}}},
 	}
-	reply.payload = pack()
-	now := time.Now()
-	if _, addresses := o.inspect(reply, now); len(addresses) != 0 {
-		t.Fatal("unsolicited answer was learned")
+	reply := pack()
+	tunnel := upstream{"wg_egress2", "192.0.2.53:53"}
+	want := upstream{"lo", "127.0.0.1:5333"}
+	calls := 0
+	d := dispatcher{domains, func(_ string, u upstream, _ []byte) ([]byte, error) {
+		if u != want {
+			t.Fatalf("wrong destination %v", u)
+		}
+		return reply, nil
+	}, func(source netip.Addr, addresses map[netip.Addr]uint32) error {
+		calls++
+		if source != client || len(addresses) != 1 || addresses[netip.AddrFrom4(answer)] != 30 {
+			t.Fatal(addresses)
+		}
+		return nil
+	}}
+	for _, proto := range []string{"udp4", "tcp4"} {
+		if string(d.answer(proto, client, tunnel, query)) != string(reply) {
+			t.Fatal("answer changed")
+		}
 	}
-	o.inspect(query, now)
-	wrongPort := reply
-	wrongPort.dstPort++
-	if _, addresses := o.inspect(wrongPort, now); len(addresses) != 0 {
-		t.Fatal("answer for a different socket was learned")
+	if calls != 2 {
+		t.Fatal(calls)
 	}
-	source, addresses := o.inspect(reply, now)
-	if source != client || len(addresses) != 1 || addresses[netip.AddrFrom4(answer)] != 30 {
-		t.Fatalf("unexpected association: %s %v", source, addresses)
+	d.publish = func(netip.Addr, map[netip.Addr]uint32) error { return errors.New("nft failure") }
+	checkFail := func() {
+		var response dnsmessage.Message
+		if response.Unpack(d.answer("udp4", client, tunnel, query)) != nil || response.RCode != dnsmessage.RCodeServerFailure {
+			t.Fatal("expected SERVFAIL")
+		}
 	}
-	o.inspect(query, now)
-	if _, addresses := o.inspect(reply, now.Add(11*time.Second)); len(addresses) != 0 {
-		t.Fatal("expired query was accepted")
+	checkFail()
+	domains = suffixes{}
+	d.domains = domains
+	want = tunnel
+	if string(d.answer("udp4", client, tunnel, query)) != string(reply) {
+		t.Fatal("nonmatch")
 	}
+	reply[0] ^= 1
+	checkFail()
+	d.send = func(_ string, u upstream, _ []byte) ([]byte, error) {
+		if u != tunnel {
+			t.Fatal("fallback")
+		}
+		return nil, errors.New("down")
+	}
+	checkFail()
 }
