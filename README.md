@@ -6,7 +6,9 @@ BFT Local for ImmortalWrt is the ImmortalWrt component of Better Fingerprint Tra
 
 BFT Local runs on the lab router and selects which devices take the experimental route. The BFT relay carries their traffic and BFT Exit manages the receiving endpoint.
 
-## Stable v2.0.0
+## Release candidate v2.0.1-rc.1
+
+The [stable v2.0.0 release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.0.0) remains available. This candidate adds a device IP copy button and shows the masked Local public key for both new and existing tunnels in the rule editor.
 
 Each new route gets its own Local key. Devices on the same route share that key. Upgrades preserve existing keys, including legacy shared keys. Rotate a legacy key only when you can update the corresponding Exit peer.
 
@@ -24,25 +26,25 @@ BFT Local works with [BFT Exit](https://github.com/GlareGlimmering/bft-exit) or 
 
 A clean installation starts without device bindings. Back up the router configuration and BFT data before upgrading. Existing HP bindings need a running HomeProxy TUN and both rule sets. Keep software and hardware flow offloading disabled. The installer reloads firewall4.
 
-On versions that already include the Local updater, run `bftlocal update v2.0.0`. For earlier builds, use the installer below.
+On versions that already include the Local updater, run `bftlocal update v2.0.1-rc.1`. For earlier builds, use the installer below.
 
-The [v2.0.0 stable release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.0.0) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
+The [v2.0.1-rc.1 prerelease](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.0.1-rc.1) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
 
 ```sh
 installer=$(mktemp) &&
-wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.0.0/install.sh &&
+wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.0.1-rc.1/install.sh &&
 sh "$installer"
 ```
 
-For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.0.0/bftexit-install-v2.0.0-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
+For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.0.1-rc.1/bftexit-install-v2.0.1-rc.1-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-v2.0.0-aarch64_generic.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-v2.0.1-rc.1-aarch64_generic.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
-Both paths use the router's firmware package feeds for system dependencies. The bundle installs `device-egress 0.1.0-15`, `luci-app-device-egress 2.0.0-1`, and `bftexit 2.0.0-1`. Existing bindings and configuration are reused.
+Both paths use the router's firmware package feeds for system dependencies. The bundle installs `device-egress 0.1.0-15`, `luci-app-device-egress 2.0.1-0.1`, and `bftexit 2.0.1-0.1`. Existing bindings and configuration are reused.
 
 ### Build from source
 
@@ -58,7 +60,7 @@ Install the three resulting packages together with `opkg install`.
 ## Setup
 
 1. Reserve a DHCP address for the device. Under **Services → BFT Local → Subscriptions**, refresh an HTTPS subscription or add a HY2 URL on the **Nodes** tab.
-2. Open **Add rule**, select the device and node, and copy the Local public key shown for this route.
+2. Open **Add rule**, select a device and click **Copy IP** to copy its IPv4 address with /32. Select a node and copy the Local public key shown for this route. For an existing tunnel, add the address to its existing Exit peer and skip peer creation.
 3. In **BFT Exit → BFT**, add a peer using that key, the relay source IPv4 and the device's source IPv4 `/32`. Copy the Local setup from **Setup parameters**. Configure the matching route on Relay and copy its **Local forwarding target**.
 4. Return to Local, enter the tunnel DNS resolver and paste the two copied values. Save, check for a recent handshake and open a new connection from the device.
 

@@ -1,7 +1,7 @@
 'use strict';
 'require baseclass';
 'require rpc';
-'require view.device-egress.widgets-v49 as widgets';
+'require view.device-egress.widgets-v51 as widgets';
 
 const tr = widgets.tr;
 const maxBytes = 2 * 1024 * 1024;

@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v49 as widgets';
+'require view.device-egress.widgets-v51 as widgets';
 
 const tr = widgets.tr;
 
@@ -135,6 +135,33 @@ return baseclass.extend({
 				button.disabled = false;
 			}
 		};
+		const copyText = async (button, value) => {
+			if (!value || !button.isConnected) throw new Error('Missing copy source');
+			try {
+				if (navigator.clipboard?.writeText) {
+					await navigator.clipboard.writeText(value);
+					return;
+				}
+			} catch (_) { /* Some browsers restrict clipboard permissions. */ }
+			if (!button.isConnected) throw new Error('Closed dialog');
+			// showModal makes controls outside the active dialog inert.
+			const root = button.closest('dialog[open]') || document.body;
+			const input = document.createElement('textarea');
+			input.value = value;
+			input.readOnly = true;
+			input.tabIndex = -1;
+			input.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none';
+			root.append(input);
+			try {
+				input.focus({ preventScroll: true });
+				input.select();
+				input.setSelectionRange(0, value.length);
+				if (document.activeElement !== input || !document.execCommand('copy')) throw new Error('Copy denied');
+			} finally {
+				input.remove();
+				button.focus({ preventScroll: true });
+			}
+		};
 		const renderKeys = (outlet, writable) => {
 			const value = outlet.public_key;
 			const key = E('span', { class: 'bft-key-mask' }, [value ?
@@ -143,20 +170,7 @@ return baseclass.extend({
 				type: 'button', class: 'bft-button bft-button-kind', disabled: !outlet.public_key || null,
 				click: async () => {
 					try {
-						if (navigator.clipboard)
-							await navigator.clipboard.writeText(value);
-						else {
-							const buffer = E('textarea', { readonly: true, tabindex: '-1', style: 'position: fixed; opacity: 0; pointer-events: none' }, [value]);
-							document.body.append(buffer);
-							try {
-								buffer.select();
-								if (!document.execCommand('copy')) throw new Error();
-							}
-							finally {
-								buffer.remove();
-								copy.focus();
-							}
-						}
+						await copyText(copy, value);
 						copy.textContent = tr("Copied", "已复制");
 						window.setTimeout(() => { copy.textContent = tr('Copy', '复制'); }, 1500);
 					}
@@ -166,7 +180,7 @@ return baseclass.extend({
 				}
 			}, [tr("Copy", "复制")]);
 			const rows = [
-				outlet.pending ? E('strong', {}, [tr('New tunnel · Local public key', '新隧道 · Local 公钥')]) : E('p', { class: 'bft-key-status' + (outlet.up ? ' is-up' : '') }, [(outlet.up ? tr("Interface up", "接口已启动") : tr("Interface down", "接口未启动")) + tr(" \u00b7 Last handshake: ", " · 最近握手 ") +
+				outlet.keyLabel ? E('strong', {}, [outlet.keyLabel]) : E('p', { class: 'bft-key-status' + (outlet.up ? ' is-up' : '') }, [(outlet.up ? tr("Interface up", "接口已启动") : tr("Interface down", "接口未启动")) + tr(" \u00b7 Last handshake: ", " · 最近握手 ") +
 					(outlet.handshake ? new Date(outlet.handshake * 1000).toLocaleString() : tr("No record", "无记录"))]),
 				E('div', { class: 'bft-public-key' }, [key, copy])
 			];
@@ -255,22 +269,7 @@ return baseclass.extend({
 					const button = event.currentTarget;
 					const cidr = ip + '/32';
 					try {
-						if (navigator.clipboard) {
-							await navigator.clipboard.writeText(cidr);
-						}
-						else {
-							const input = E('textarea', { readonly: true }, [cidr]);
-							button.after(input);
-							try {
-								input.select();
-								if (!document.execCommand('copy'))
-									throw new Error();
-							}
-							finally {
-								input.remove();
-								button.focus();
-							}
-						}
+						await copyText(button, cidr);
 						button.textContent = ip + ' ✓';
 						window.setTimeout(() => { button.textContent = ip; }, 1500);
 					}
@@ -340,6 +339,32 @@ return baseclass.extend({
 					]))
 				]);
 				selector.value = draft.ip;
+				const copyLabel = tr('Copy IP', '复制 IP');
+				let resetCopy;
+				const copyDevice = E('button', {
+					type: 'button', class: 'bft-button bft-button-kind', 'aria-live': 'polite',
+					click: async () => {
+						const ip = selector.value;
+						if (!ip) return;
+						try {
+							await copyText(copyDevice, ip + '/32');
+							if (selector.value !== ip) return;
+							copyDevice.textContent = tr('Copied', '已复制');
+						} catch (_) {
+							copyDevice.textContent = tr('Copy failed', '复制失败');
+						}
+						clearTimeout(resetCopy);
+						resetCopy = setTimeout(() => { copyDevice.textContent = copyLabel; }, 1500);
+					}
+				}, [copyLabel]);
+				const updateCopy = () => {
+					clearTimeout(resetCopy);
+					copyDevice.disabled = !selector.value;
+					copyDevice.textContent = copyLabel;
+					copyDevice.title = selector.value ? selector.value + '/32' : tr('Select device', '请选择设备');
+				};
+				selector.addEventListener('change', updateCopy);
+				updateCopy();
 				const byNode = new Map();
 				for (const choice of routeChoices) {
 					// A saved route can outlive its subscription entry. Keep it
@@ -378,9 +403,19 @@ return baseclass.extend({
 				const prepareIdentity = async choice => {
 					const ticket = ++generation;
 					delete draft.identity;
-					identityBox.hidden = !choice?.setup;
+					identityBox.hidden = !choice;
 					dom.content(identityBox, []);
-					if (!choice?.setup) return;
+					if (!choice) return;
+					if (!choice.setup) {
+						dom.content(identityBox, [
+							renderKeys({ public_key: choice.outlet.public_key,
+								keyLabel: tr('Existing tunnel · Local public key', '已有隧道 · Local 公钥') }, false),
+							E('small', { class: 'bft-hint' }, [tr(
+								'Add the device IP /32 to the existing Exit peer for this key.',
+								'将设备 IP /32 添加到此公钥对应的已有 Exit Peer。')])
+						]);
+						return;
+					}
 					dom.content(identityBox, [E('small', { role: 'status' }, [tr('Preparing Local key…', '正在准备线路公钥…')])]);
 					try {
 						const node = choice.node;
@@ -391,7 +426,7 @@ return baseclass.extend({
 						if (response.result !== 'ok' || !response.message) throw new Error(response.message);
 						draft.identity = response.message;
 						dom.content(identityBox, [
-							renderKeys({ public_key: draft.identity, pending: true }, false),
+							renderKeys({ public_key: draft.identity, keyLabel: tr('New tunnel · Local public key', '新隧道 · Local 公钥') }, false),
 							E('small', { class: 'bft-hint' }, [tr(
 								'Copy this key to the Exit peer for this route. Paste the peer setup below.',
 								'将此公钥复制到本线路的 Exit Peer，再将该 Peer 的本地配置粘贴到下方。')])
@@ -414,15 +449,15 @@ return baseclass.extend({
 					dom.content(relayFields, [
 						E('label', { class: 'bft-field' }, [tr('Local forwarding target', 'Local 转发目标'), profile.target]),
 						E('small', { id: 'bft-relay-help', class: 'bft-hint' }, [tr(
-							'In BFT Relay, open Outbound nodes → BFT remote route and copy Local forwarding target as IPv4:port. For a fixed IPv4 route, use its configured destination.',
-							'在 BFT Relay 的「出站节点 → BFT 远程线路」复制 Local 转发目标，格式为 IPv4:端口。固定 IPv4 线路可填写该线路的目的地址和端口。'
+							'Look for “Local forwarding target” in Relay.',
+							'在 Relay 中寻找「Local 转发目标」等字眼。'
 						)])
 					]);
 					dom.content(exitFields, [
 						E('label', { class: 'bft-field' }, [tr('BFT Exit setup', 'BFT Exit 配置'), exitSetup]),
 						E('small', { id: 'bft-exit-setup-help', class: 'bft-hint' }, [tr(
-							'Under Setup parameters in BFT Exit, choose this peer and click Copy local setup. The format is public key:tunnel IPv4.',
-							'在 BFT Exit 的「部署参数」找到此 Peer，点击「复制本地配置」。格式为公钥:隧道 IPv4。'
+							'Copy “BFT Local” for this peer in BFT Exit. For direct Relay egress, copy “BFT Exit configuration” under “Local BFT Exit”.',
+							'在 BFT Exit 中复制对应 Peer 的「BFT Local」（若 Relay 直出，则在「本机 BFT Exit」中复制「BFT Exit 配置」）。'
 						)])
 					]);
 				};
@@ -567,7 +602,9 @@ return baseclass.extend({
 				const close = widgets.open(binding ? tr("Edit rule", "编辑规则") : tr("Add rule", "新增规则"), [
 					E('h5', { class: 'bft-editor-section' }, ['BFT Local']),
 					E('div', { class: 'bft-fields' }, [
-						E('label', { class: 'bft-field' }, [tr('Device', '设备'), selector]),
+						E('div', { class: 'bft-device-picker' }, [
+							E('label', { class: 'bft-field' }, [tr('Device', '设备'), selector]), copyDevice
+						]),
 						E('label', { class: 'bft-field' }, [tr('Node', '节点'), outlet]),
 						E('label', { class: 'bft-field' }, [tr('Tunnel DNS', '隧道内 DNS'), dns])
 					]),

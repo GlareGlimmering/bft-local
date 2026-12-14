@@ -2,7 +2,7 @@
 set -eu
 
 case "${1:-}" in
-    version) echo "BFT Local 2.0.0-1"; exit 0 ;;
+    version) echo "BFT Local 2.0.1-0.1"; exit 0 ;;
     doctor|status)
         failed=0
         check() {
@@ -10,12 +10,12 @@ case "${1:-}" in
             if "$@" >/dev/null 2>&1; then echo "OK    $label"
             else echo "CHECK $label"; failed=1; fi
         }
-        echo 'BFT Local 2.0.0-1'
-        check 'LuCI menu' grep -q panel-v49 /usr/share/luci/menu.d/luci-app-device-egress.json
+        echo 'BFT Local 2.0.1-0.1'
+        check 'LuCI menu' grep -q panel-v51 /usr/share/luci/menu.d/luci-app-device-egress.json
         for file in panel overview widgets subscriptions rulesets; do
-            check "$file" test -s "/www/luci-static/resources/view/device-egress/$file-v49.js"
+            check "$file" test -s "/www/luci-static/resources/view/device-egress/$file-v51.js"
         done
-        check CSS test -s /www/luci-static/resources/view/device-egress/editor-v49.css
+        check CSS test -s /www/luci-static/resources/view/device-egress/editor-v51.css
         check ACL test -s /usr/share/rpcd/acl.d/luci-app-device-egress.json
         for tool in wg nft sing-box ip device-egress; do check "$tool" command -v "$tool"; done
         n=0

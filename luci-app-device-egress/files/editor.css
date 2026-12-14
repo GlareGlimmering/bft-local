@@ -189,3 +189,11 @@ html[data-bft-theme=dark] .bft-ui .bft-health.warn { color:#ffbf77 }
 .bft-ui .bft-guard-row { display:flex; gap:16px; align-items:center; justify-content:space-between; flex-wrap:wrap; border-top:1px solid var(--control-border); margin-top:24px; padding-top:20px; }
 .bft-ui .bft-guard-row p { font-size:13px; margin-top:5px; }
 .bft-ui small.bft-srs-file { font-variant-numeric:tabular-nums; color:var(--green); }
+
+.bft-ui .bft-device-picker { display:grid; grid-template-columns:minmax(0,1fr) auto; grid-column:1/-1; gap:10px; align-items:end; }
+.bft-ui .bft-device-picker > label.bft-field { grid-column:1; }
+.bft-ui .bft-device-picker > button.bft-button { min-width:6.5em; min-height:40px; white-space:nowrap; margin:0; }
+@media (max-width: 640px) {
+	.bft-ui .bft-device-picker > button.bft-button { min-height:44px; }
+}
+.bft-ui .bft-fields > .bft-key-panel { grid-column: 1 / -1; min-width: 0; }
