@@ -83,7 +83,7 @@ return view.extend({
 		onLocationChange();
 
 		return E('div', { class: 'bft-main bft-ui bft-page' }, [
-			E('div', { class: 'bft-toasts' }), brand, content, E("small", { class: "bft-version" }, ["BFT Local · 2.0.1-0.1"])
+			E('div', { class: 'bft-toasts' }), brand, content, E("small", { class: "bft-version" }, ["BFT Local · 2.0.1-1"])
 		]);
 	},
 

@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-device-egress
 PKG_VERSION:=2.0.1
-PKG_RELEASE:=0.1
+PKG_RELEASE:=1
 
 include $(INCLUDE_DIR)/package.mk
 
@@ -12,7 +12,7 @@ define Package/luci-app-device-egress
   SUBMENU:=3. Applications
   TITLE:=BFT Local LuCI interface
   DEPENDS:=+device-egress +luci-base +rpcd +jshn +ucode +ucode-mod-fs +ucode-mod-digest +curl +ca-bundle +sing-box
-  EXTRA_DEPENDS:=device-egress (>= 0.1.0-15)
+  EXTRA_DEPENDS:=device-egress (>= 0.1.0-16)
   PKGARCH:=all
 endef
 
@@ -22,7 +22,7 @@ define Package/bftexit
   SUBMENU:=3. Applications
   TITLE:=BFT Local for ImmortalWrt
   DEPENDS:=+luci-app-device-egress
-  EXTRA_DEPENDS:=luci-app-device-egress (>= 2.0.1-0.1)
+  EXTRA_DEPENDS:=luci-app-device-egress (>= 2.0.1-1)
   PKGARCH:=all
 endef
 

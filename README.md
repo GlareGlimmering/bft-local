@@ -6,9 +6,9 @@ BFT Local for ImmortalWrt is the ImmortalWrt component of Better Fingerprint Tra
 
 BFT Local runs on the lab router and selects which devices take the experimental route. The BFT relay carries their traffic and BFT Exit manages the receiving endpoint.
 
-## Release candidate v2.0.1-rc.1
+## Stable v2.0.1
 
-The [stable v2.0.0 release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.0.0) remains available. This candidate adds a device IP copy button and shows the masked Local public key for both new and existing tunnels in the rule editor.
+Local now preserves HomeProxy routing across both service startup orders. It checks the selected route for each split-mode device. The rule editor adds a device IP copy button and shows the masked Local public key for both new and existing tunnels in the rule editor.
 
 Each new route gets its own Local key. Devices on the same route share that key. Upgrades preserve existing keys, including legacy shared keys. Rotate a legacy key only when you can update the corresponding Exit peer.
 
@@ -26,21 +26,21 @@ BFT Local works with [BFT Exit](https://github.com/GlareGlimmering/bft-exit) or 
 
 A clean installation starts without device bindings. Back up the router configuration and BFT data before upgrading. Existing HP bindings need a running HomeProxy TUN and both rule sets. Keep software and hardware flow offloading disabled. The installer reloads firewall4.
 
-On versions that already include the Local updater, run `bftlocal update v2.0.1-rc.1`. For earlier builds, use the installer below.
+On versions that already include the Local updater, run `bftlocal update v2.0.1`. For earlier builds, use the installer below.
 
-The [v2.0.1-rc.1 prerelease](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.0.1-rc.1) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
+The [v2.0.1 stable release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.0.1) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
 
 ```sh
 installer=$(mktemp) &&
-wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.0.1-rc.1/install.sh &&
+wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.0.1/install.sh &&
 sh "$installer"
 ```
 
-For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.0.1-rc.1/bftexit-install-v2.0.1-rc.1-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
+For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.0.1/bftexit-install-v2.0.1-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-v2.0.1-rc.1-aarch64_generic.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-v2.0.1-aarch64_generic.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 

@@ -112,7 +112,7 @@ check_priorities() {
     [ -z "$(printf '%s\n' "$previous" | grep -Fvx -e 'from all lookup local' -e 'from all fwmark 0x66 lookup 100' || :)" ] &&
         [ "$(printf '%s\n' "$previous" | grep -Fxc 'from all lookup local')" = 1 ] ||
         { echo 'IPv4 routing priority 0 contains an unsupported policy' >&2; return 1; }
-    expected=$(printf '%s\n' "$1" | awk 'NF >= 5 {print "from " $1 " iif br-lan lookup " $5}')
+    expected=$(printf '%s\n' "$1" | awk 'NF >= 5 {print "from " $1 " iif br-lan lookup " $5; print "from " $1 " fwmark 0 iif br-lan lookup " $5}')
     rules_at "$priority" | while IFS= read -r rule; do
         [ -z "$rule" ] || printf '%s\n' "$expected" | grep -Fxq "$rule" ||
             { echo "IPv4 routing priority $priority contains an unrelated policy" >&2; exit 1; }
@@ -133,15 +133,24 @@ wireguard_ready() {
 }
 
 check_path() {
-    rules_at "$priority" | grep -Fxq "from $1 iif br-lan lookup $5" ||
+    rules_at "$priority" | grep -Fxq "from $1 fwmark 0 iif br-lan lookup $5" ||
         { echo "IPv4 policy for $1 is missing" >&2; return 1; }
     ip -4 route get "$3" from "$1" iif br-lan mark 0 2>/dev/null |
         grep -Eq " dev $4 table $5([[:space:]]|$)" ||
         { echo "IPv4 routing for $1 does not use $4" >&2; return 1; }
 }
 
+# Old versions matched even HP-marked traffic. Remove only a known legacy
+# binding. The forward guard remains loaded throughout the migration.
+remove_legacy_policy() {
+    if rules_at "$priority" | grep -Fxq "from $1 iif br-lan lookup $5"; then
+        ip -4 rule del pref "$priority" from "$1" iif br-lan lookup "$5" || return 1
+    fi
+}
+
 delete_rules() {
-    ip -4 rule del pref "$priority" from "$1" iif br-lan lookup "$5" 2>/dev/null || :
+    ip -4 rule del pref "$priority" from "$1" fwmark 0/0xffffffff iif br-lan lookup "$5" 2>/dev/null || :
+    remove_legacy_policy "$@" || return 1
     ip -4 rule del pref 18000 from "$1" iif br-lan lookup "$5" 2>/dev/null || :
 }
 
@@ -159,8 +168,11 @@ enable_binding() {
         "default dev $4"|"default dev $4 scope link") ;;
         *) echo "Routing table $5 is occupied" >&2; return 1 ;;
     esac
-    if ! rules_at "$priority" | grep -Fxq "from $1 iif br-lan lookup $5"; then
-        if ! ip -4 rule add pref "$priority" from "$1" iif br-lan lookup "$5"; then
+    # Specify the mask: iproute2 may treat bare "fwmark 0" as no selector.
+    # The split classifier preserves 0x66 only for traffic assigned to HP.
+    remove_legacy_policy "$@" || return 1
+    if ! rules_at "$priority" | grep -Fxq "from $1 fwmark 0 iif br-lan lookup $5"; then
+        if ! ip -4 rule add pref "$priority" from "$1" fwmark 0/0xffffffff iif br-lan lookup "$5"; then
             [ "$new_route" = 0 ] || delete_route "$@"
             return 1
         fi
@@ -272,14 +284,29 @@ install_rulesets() {
     if [ -n "$previous_rulesets" ]; then rm -rf "$previous_rulesets"; fi
 }
 
+hp_handoff_ready() {
+    local client mac dns dev table mode
+    ip -4 rule show | grep -Eq '^[0-9]+:[[:space:]]+from all fwmark 0x66 lookup 100$' || return 1
+    ip -4 route show table 100 | grep -Eq '^default dev singtun0([[:space:]]|$)' || return 1
+    # A higher-priority source policy can silently override the HP rule.
+    # Route lookups stay in the kernel and send no traffic.
+    while read -r client mac dns dev table mode; do
+        [ "$mode" = geoip ] || continue
+        ip -4 route get 192.0.2.1 from "$client" iif br-lan mark 0x66 2>/dev/null |
+            grep -Eq ' dev singtun0 table 100([[:space:]]|$)' || return 1
+    done <<EOF
+$(bindings)
+EOF
+    return 0
+}
+
 hp_status() {
     if [ ! -x /etc/init.d/homeproxy ]; then
         echo absent
     elif ! /etc/init.d/homeproxy status >/dev/null 2>&1; then
         echo stopped
     elif ! ip -o link show dev singtun0 2>/dev/null | grep -Eq '(<|,)UP(,|>)' ||
-         ! rules_at 0 | grep -Fxq 'from all fwmark 0x66 lookup 100' ||
-         ! ip -4 route show table 100 | grep -Eq '^default dev singtun0([[:space:]]|$)'; then
+         ! hp_handoff_ready; then
         echo handoff-unavailable
     else
         echo ready
