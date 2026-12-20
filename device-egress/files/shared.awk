@@ -1,14 +1,36 @@
-# Compile validated IP MAC DNS INTERFACE TABLE [MODE] records to a fw4 include.
+# Compile validated IP MAC DNS INTERFACE TABLE MODE LAN records to a fw4 include.
 NF >= 5 {
+    if ($7 !~ /^[A-Za-z0-9_.-]+$/ || length($7)>15) exit 1
+    lan = "\"" $7 "\""
+    print "# device-egress-lan", $1, $7
+    if ($8 == "paused") {
+        print "# device-egress-paused", $1, $2, $3, $4, $5 ($6 == "geoip" ? " geoip" : "")
+        next
+    }
     ip = $1
     mac = $2
     dns = $3
     dev = "\"" $4 "\""
-    match_device = "iifname \"br-lan\" ether saddr " mac " ip saddr " ip
+    match_device = "iifname " lan " ether saddr " mac " ip saddr " ip
     hp = "ct mark & 0x0c000000 == 0x04000000"
-    forward[++f] = "iifname \"br-lan\" ip saddr " ip " ether saddr != " mac " counter drop"
-    forward[++f] = "iifname \"br-lan\" ether saddr " mac " meta nfproto != ipv4 counter drop"
-    forward[++f] = "iifname \"br-lan\" ether saddr " mac " ip saddr != " ip " counter drop"
+    forward[++f] = "iifname " lan " ip saddr " ip " ether saddr != " mac " counter drop"
+    forward[++f] = "iifname " lan " ether saddr " mac " meta nfproto != ipv4 counter drop"
+    forward[++f] = "iifname " lan " ether saddr " mac " ip saddr != " ip " counter drop"
+    # A nonzero mark skips the source-specific fwmark 0 rule. Forward
+    # still checks the actual egress, then defers to firewall4 zone policy.
+    count = split(lan_paths, paths, /[[:space:]]+/)
+    for (j=1; j<=count; j++) {
+        if (paths[j]=="") continue
+        split(paths[j], pair, "=")
+        if (pair[1] !~ /^[a-zA-Z0-9_.-]+$/ || pair[2] !~ /^[0-9.]+\/[0-9]+$/) exit 1
+        target = "\"" pair[1] "\""
+        if (target == lan) continue
+        dst = " ip daddr " pair[2]
+        dnat[++d] = match_device dst " counter return"
+        route[++r] = match_device dst " meta mark set 0x424654 counter return"
+        forward[++f] = match_device dst " oifname " target " counter return"
+        forward[++f] = "iifname " target " ip saddr " pair[2] " oifname " lan " ip daddr " ip " counter return"
+    }
     if ($6 == "geoip") {
         query = match_device " meta l4proto { tcp, udp } th dport 5354 ct status dnat ct original proto-dst 53"
         dnat[++d] = match_device " meta l4proto { tcp, udp } th dport 53 counter redirect to :5354"
@@ -20,7 +42,7 @@ NF >= 5 {
         forward[++f] = match_device " " hp " oifname != \"singtun0\" counter drop"
         allow[++a] = match_device " " hp " oifname \"singtun0\" counter accept"
         forward[++f] = match_device " " hp " oifname \"singtun0\" counter return"
-        forward[++f] = "iifname \"singtun0\" oifname \"br-lan\" ip daddr " ip " " hp " ct direction reply counter return"
+        forward[++f] = "iifname \"singtun0\" oifname " lan " ip daddr " ip " " hp " ct direction reply counter return"
         # Only new data flows are classified.
         unclassified = match_device " ct state new ct mark & 0x0c000000 == 0"
         route[++r] = unclassified " meta l4proto { tcp, udp } th dport != 53 ip daddr @" geoip_set " ct mark set ct mark | 0x04000000"
@@ -36,11 +58,13 @@ NF >= 5 {
         route[++r] = match_device " " hp " counter drop"
     }
     forward[++f] = match_device " oifname != " dev " counter drop"
-    forward[++f] = "oifname \"br-lan\" ip daddr " ip " iifname != " dev " counter drop"
+    forward[++f] = "oifname " lan " ip daddr " ip " iifname != " dev " counter drop"
     allow[++a] = match_device " oifname " dev " counter accept"
-    input[++i] = "iifname \"br-lan\" ip saddr " ip " ether saddr != " mac " counter drop"
-    input[++i] = "iifname \"br-lan\" ether saddr " mac " meta nfproto ipv4 udp sport 68 udp dport 67 return"
-    input[++i] = "iifname \"br-lan\" ether saddr " mac " counter drop"
+    input[++i] = "iifname " lan " ip saddr " ip " ether saddr != " mac " counter drop"
+    # Only SSH replies to the router itself. Leave the normal fw4 input policy in force.
+    input[++i] = match_device " tcp sport 22 ct direction reply ct state established ct status != dnat counter return"
+    input[++i] = "iifname " lan " ether saddr " mac " meta nfproto ipv4 udp sport 68 udp dport 67 return"
+    input[++i] = "iifname " lan " ether saddr " mac " counter drop"
     route[++r] = match_device " meta mark 0x66 counter meta mark set 0"
     print "# device-egress-binding", $1, $2, $3, $4, $5 ($6 == "geoip" ? " geoip" : "")
 }

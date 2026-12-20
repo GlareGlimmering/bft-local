@@ -132,8 +132,69 @@ function editNode(node, input) {
     return result;
 }
 
+const active = '/etc/device-egress/router.json';
+const standby = '/etc/device-egress/router-saved.json';
+const preview = '/tmp/bft-router-preview.json';
+function readProfile() {
+    const s = readfile(active) || readfile(standby);
+    if (!s) return null;
+    const old = json(s);
+    return old.nodes ? old : {nodes:[old.node],index:'0',manual:true,guard:old.guard};
+}
+function publicNodes(s) {
+    return map(s?.nodes || [], n => ({label:n.label, endpoint:nodeEndpoint(n.server,n.port)}));
+}
 const command = ARGV[0];
-if (command == 'manual') {
+if (command == 'host-url') {
+    const url = trim(json(readfile(ARGV[1])).url || '') || readProfile()?.url;
+    if (!url || length(url)>4096 || !match(url, /^https:\/\/[^[:space:][:cntrl:]"\\]+$/))
+        die('Invalid subscription URL');
+    print(url);
+} else if (command == 'host-preview') {
+    const nodes = filter(parseSubscription(readfile(ARGV[1])), n => index(n.server, ':') < 0);
+    if (!length(nodes)) die('No IPv4 nodes');
+    print({url:readfile(ARGV[2]),nodes,revision:ARGV[3],manual:false});
+} else if (command == 'host-list') {
+    const s = json(readfile(ARGV[1]));
+    print({result:'ok',revision:s.revision,nodes:publicNodes(s)});
+} else if (command == 'host-status') {
+    const s = readProfile();
+    print({mode:ARGV[1]=='system'?'system':'hy2', state:ARGV[1], nodes:publicNodes(s),
+        manual:s?.manual ?? true, label:s?.nodes?.[int(s?.index || '0')]?.label,
+        index:s?.index ?? '0', guard:s?.guard ?? '1',revision:s?.revision || ''});
+} else if (command == 'host-select') {
+    const r = json(readfile(ARGV[1]));
+    if (r.mode == 'system' || r.mode == 'delete') exit(0);
+    if (r.mode != 'hy2' || !match(r.guard || '', /^[01]$/)) die('Invalid mode');
+    let s;
+    if (r.source == 'manual' && r.url) {
+        const n = length(r.url)<=4096 && parseNode(trim(r.url));
+        if (!n) die('Invalid URL');
+        s = {manual:true,nodes:[n]};
+    } else {
+        s = r.source == 'preview' ? json(readfile(preview)) : readProfile();
+        if (!s || (r.revision || '') != (s.revision || '') ||
+            (!!s.manual != (r.source == 'manual'))) die('Stale input');
+    }
+    const idx = s.manual ? '0' : r.index;
+    if (!match(idx ?? '', /^[0-9]{1,2}$/)) die('Invalid index');
+    const n = s.nodes[int(idx)];
+    if (!n || !match(n.server, /^[a-zA-Z0-9.-]+$/)) die('Invalid node');
+    if (s.manual) {
+        const name = trim(r.name || '') || n.label;
+        if (length(name)>120 || match(name, /[[:cntrl:]]/)) die('Invalid name');
+        n.label=name;
+    }
+    for (let path in glob('/etc/device-egress/wg-hui*/sing-box.json') || []) {
+        const o = json(readfile(path))?.outbounds?.[0];
+        if (o && o.server == n.server && o.server_port == n.port && o.password == n.password)
+            die('Dedicated route');
+    }
+    s.guard=r.guard;
+    s.index=idx;
+    s.revision=ARGV[2];
+    print(s);
+} else if (command == 'manual') {
     exit(json(readfile(ARGV[1])).manual ? 0 : 1);
 } else if (command == 'add-node') {
     const request = json(readfile(ARGV[1]));

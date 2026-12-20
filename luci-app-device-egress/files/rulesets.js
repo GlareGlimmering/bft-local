@@ -1,7 +1,7 @@
 'use strict';
 'require baseclass';
 'require rpc';
-'require view.device-egress.widgets-v54 as widgets';
+'require view.device-egress.widgets-v56 as widgets';
 
 const tr = widgets.tr;
 const maxBytes = 2 * 1024 * 1024;
@@ -58,19 +58,22 @@ return baseclass.extend({
 				details[kind].title = info?.sha256 || '';
 			}
 			const on = status.guard === 'on';
-			const missing = status.hp === 'absent';
+			const missing = status.hp !== 'ready';
+            const listen = (status.hp_listen || '').split(/\s+/).filter(Boolean);
+            const excluded = (status.lan_devices || '').split(', ').filter(n => n && listen.length && !listen.includes(n));
+            const warning = excluded.length ? tr(' · Outside HomeProxy scope: ', ' · 以下接口不在 HomeProxy 监听范围内，未绑定设备可能断网 · ') + excluded.join(', ') : '';
 			const label = on ? tr('Turn off', '关闭') : status.guard === 'degraded' ? tr('Repair', '修复') : tr('Turn on', '开启');
-			const message = on ? tr('On · LAN forwarding is restricted to BFT and HomeProxy TUN.', '已开启 · 局域网外网转发仅允许 BFT 和 HomeProxy TUN。') :
+			const message = on ? tr('On · Unbound devices must use HomeProxy TUN for internet access.', '已开启 · 监听范围内的未绑定设备仅能经 HomeProxy TUN 访问外网。') :
 				status.guard === 'foreign' ? tr('Unmanaged firewall file. Changes blocked.', '检测到非本插件管理的防火墙文件，禁止覆盖。') :
 				status.guard === 'degraded' ? tr('Check firewall rules and flow offloading.', '请检查防火墙和流量分载状态。') :
-				missing ? tr('Install HomeProxy first.', '请先安装 HomeProxy。') :
+				missing ? tr('HomeProxy TUN is not ready. BFT protection remains active.', 'HomeProxy TUN 未就绪，BFT 自身的防回退仍然生效。') :
 				tr('Off · Unbound devices may fall back to WAN.', '已关闭 · 未绑定设备可能回退至 WAN。');
 			const button = E('button', { type: 'button', class: 'bft-button bft-button-kind' + (on ? '' : ' bft-button-kind-positive'),
 				disabled: (!on && missing) || status.guard === 'foreign' || null,
 				click: async () => {
 					if (!await widgets.confirmAction('HomeProxy Kill Switch', on ?
 						tr('Unbound devices may connect directly to WAN if HomeProxy stops.', '关闭后，HomeProxy 停止时未绑定设备可能直出 WAN。') :
-						tr('All devices on br-lan will lose direct WAN forwarding. Unbound devices need HomeProxy TUN. Router management stays available.', '将阻止 br-lan 设备直出 WAN。未绑定设备需要 HomeProxy TUN 才能上网。此开关不拦截路由器管理请求。'), label, on)) return;
+						tr('Unbound devices on the listed interfaces will lose direct WAN access.', '仅阻止监听范围内的未绑定设备直出 WAN。未绑定设备需要 HomeProxy TUN 才能上网。') + warning, label, on)) return;
 					button.disabled = true;
 					try {
 						const result = await toggleGuard(on ? 'off' : 'on');
@@ -82,7 +85,7 @@ return baseclass.extend({
 					} finally { button.disabled = false; }
 				}
 			}, [label]);
-			guard.replaceChildren(E('div', {}, [E('strong', {}, ['HomeProxy Kill Switch']), E('p', {}, [message])]), ...(writable ? [button] : []));
+			guard.replaceChildren(E('div', {}, [E('strong', {}, [tr('HomeProxy Kill Switch (optional)', 'HomeProxy 防回退（可选）')]), E('p', {}, [tr('Active BFT bindings always block WAN fallback, even without HomeProxy.', '已接管设备默认禁止回退到 WAN，无需安装 HomeProxy。')]), E('p', {}, [message + warning]), E('p', {}, [tr('Monitored LAN interfaces', '监听的局域网接口') + ' · ' + (status.lan_devices || tr('None', '无'))])]), ...(writable ? [button] : []));
 		};
 		showState();
 		const save = E('button', { type: 'submit', class: 'bft-button bft-button-kind-save', disabled: true },

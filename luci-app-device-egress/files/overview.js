@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v54 as widgets';
+'require view.device-egress.widgets-v56 as widgets';
 
 const tr = widgets.tr;
 
@@ -239,7 +239,7 @@ return baseclass.extend({
 				return name ? name + ' (' + mac + ')' : mac;
 			};
 			const writable = L.hasViewPermission();
-			const available = devices.filter(device =>
+			const available = devices.filter(device => !device.paused &&
 				!bindings.some(binding => binding.ip === device.ip || binding.mac === device.mac));
 			const bindingName = name => outletName(outlets.find(item => item.interface === name)) || name;
 			const copyIP = ip => E('button', {
@@ -615,6 +615,12 @@ return baseclass.extend({
 						showError(tr("Select an available device and egress and enter a DNS address.", "请选择可用设备和出站，并填写 DNS。"));
 						return;
 					}
+                    const latest = await readStatus();
+                    if (!latest.devices?.some(item => item.ip === device.ip && item.mac === device.mac && !item.paused) ||
+                        (binding && !latest.bindings?.some(item => item.ip === binding.ip && item.mac === binding.mac && !item.paused))) {
+                        showError(tr('Device access changed. Close this dialog and refresh.', '设备接管范围已变化，请关闭弹窗并刷新。'));
+                        return;
+                    }
 					if (reuse) {
 						if (conflict.peer_key !== draft.peer || !await widgets.confirmAction(
 							tr('Keep existing tunnel?', '保留已有隧道？'),
@@ -741,12 +747,12 @@ return baseclass.extend({
 			const bindingTable = E('div', { class: 'bft-bindings', role: 'table', 'aria-label': tr('Device bindings', '设备绑定') }, [
 				E('div', { class: 'bft-row bft-table-titles', role: 'row' }, [tr("Local IP", "本地 IP"), tr('Device / MAC', '设备 / MAC'), tr("Egress", "出站"), modeLabel, ...(writable ? [tr("Actions", "操作")] : [])]
 					.map(label => E('div', { class: 'bft-th', role: 'columnheader' }, [label]))),
-				...bindings.map(binding => E('div', { class: 'bft-row', role: 'row' }, [
-					E('div', { class: 'bft-td', role: 'cell', 'data-title': tr("Local IP", "本地 IP") }, [copyIP(binding.ip)]),
+				...bindings.map(binding => E('div', { class: 'bft-row' + (binding.paused ? ' bft-paused' : ''), role: 'row', 'aria-disabled': String(!!binding.paused) }, [
+					E('div', { class: 'bft-td', role: 'cell', 'data-title': tr("Local IP", "本地 IP") }, [binding.paused ? binding.ip : copyIP(binding.ip)]),
 					E('div', { class: 'bft-td', role: 'cell', 'data-title': 'MAC' }, [bindingDevice(binding.mac)]),
-					E('div', { class: 'bft-td', role: 'cell', 'data-title': tr("Egress", "出站") }, [bindingName(binding.interface), statusLine(binding)]),
-					E('div', { class: 'bft-td', role: 'cell', 'data-title': modeLabel }, [modeSwitch(binding)]),
-					...(writable ? [E('div', { class: 'bft-td bft-row-actions', role: 'cell' }, [
+					E('div', { class: 'bft-td', role: 'cell', 'data-title': tr("Egress", "出站") }, [bindingName(binding.interface), binding.paused ? E('small', {}, [binding.lan + tr(" · Paused", " · 已暂停")]) : statusLine(binding)]),
+					E('div', { class: 'bft-td', role: 'cell', 'data-title': modeLabel }, [binding.paused ? binding.routing_mode.toUpperCase() : modeSwitch(binding)]),
+					...(writable ? [E('div', { class: 'bft-td bft-row-actions', role: 'cell' }, binding.paused ? ['—'] : [
 						E('button', { type: 'button', class: 'bft-button bft-button-kind bft-button-kind-edit',
 							click: () => openBinding(binding) }, [tr("Edit", "编辑")]),
 						E('button', { type: 'button', class: 'bft-button bft-button-kind bft-button-kind-negative', click: async event => {
@@ -822,7 +828,9 @@ return baseclass.extend({
 				]),
 				E('details', { class: 'bft-card bft-lan', open: true }, [
 					E('summary', {}, [tr("LAN devices", "局域网设备") + ' · ' + devices.length]),
-					...(devices.length ? devices.map(device => detail(copyIP(device.ip), deviceLabel(device) +
+					...(devices.length ? devices.map(device => device.paused ?
+                        E('div', { class: 'bft-paused', 'aria-disabled': 'true' }, [detail(device.ip, deviceLabel(device) + ' · ' + device.lan + tr(' · Not monitored', ' · 未监听'))]) :
+                        detail(copyIP(device.ip), deviceLabel(device) +
 						(bindings.some(binding => binding.ip === device.ip && binding.mac === device.mac) ? tr(" \u00b7 Bound", " · 已绑定") : '')))
 						: [E('p', {}, [tr("No LAN devices discovered.", "暂无已发现的局域网设备。")])]),
 					E('button', { type: 'button', class: 'bft-button bft-button-kind',

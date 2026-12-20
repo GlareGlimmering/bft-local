@@ -1,0 +1,235 @@
+#!/bin/sh
+# BFT Local host policy. No changes to the LAN-forwarding chains or dnsmasq.
+set -eu
+umask 077
+. /usr/share/device-egress/lan.sh
+dir=/etc/device-egress
+state=$dir/router.json
+saved=$dir/router-saved.json
+parser=/usr/libexec/device-egress-subscription.uc
+fw=/etc/nftables.d/91-bft-router.nft
+tool=/usr/libexec/device-egress-router.uc
+service=/etc/init.d/device-egress-router
+dev=tun-bft-host
+table=22982
+mark=0x220982
+
+# Keep transient cgroup IDs out of fw4 includes. procd may recreate a
+# service directory on restart. Match sockets, never a public IP or port.
+service_ids() {
+    set --
+    for path in /sys/fs/cgroup/services/homeproxy /sys/fs/cgroup/services/device-egress-hy2-* /sys/fs/cgroup/services/device-egress-dns; do
+        [ -d "$path" ] || continue
+        case "${path##*/}" in *[!a-z0-9-]*) continue ;; esac
+        set -- "$@" "$path"
+    done
+    if [ "$#" -gt 0 ]; then ls -id "$@" 2>/dev/null || :; fi
+}
+sync_services() {
+    ids=$(service_ids)
+    [ "${previous-unset}" != "$ids" ] || return 0
+    {
+        echo 'table inet bft_host_services'
+        echo 'delete table inet bft_host_services'
+        echo 'table inet bft_host_services { chain exempt { type filter hook output priority -152; policy accept;'
+        printf '%s\n' "$ids" | while read -r ino path; do
+            [ -n "$path" ] || continue
+            printf 'socket cgroupv2 level 2 "services/%s" counter meta priority set 0x220984 return\n' "${path##*/}"
+        done
+        printf '}\n}\n'
+    } | nft -f - || return 1
+    previous=$ids
+}
+rules() {
+    cat <<'NFT'
+# BFT Local router traffic
+chain bft_host_socket {
+    type filter hook output priority -151; policy accept;
+    meta mark 0x220983 meta priority set 0x220983
+}
+chain bft_host_route {
+    type route hook output priority -149; policy accept;
+    meta priority 0x220983 meta priority set 0 meta mark set 0x220983 return
+    meta priority 0x220984 meta priority set 0 return
+    ct direction reply return
+    oifname "lo" return
+    oifname "wg_egress*" return
+    fib daddr type { local, broadcast, multicast } return
+    ip daddr { 0.0.0.0/8, 127.0.0.0/8, 169.254.0.0/16, 224.0.0.0/4 } return
+    udp sport 68 udp dport 67 return
+    ip6 daddr { ::1, fe80::/10, ff00::/8 } return
+    udp sport 546 udp dport 547 return
+NFT
+    lan_paths | while IFS='=' read -r nic net; do
+        printf '    ip daddr %s return\n' "$net"
+    done
+    cat <<'NFT'
+    meta nfproto ipv6 meta l4proto { tcp, udp } counter meta mark set 0x220982
+    meta nfproto ipv4 meta l4proto { tcp, udp } counter meta mark set 0x220982
+}
+chain bft_host_dns {
+    type nat hook output priority dstnat; policy accept;
+    ip daddr 127.0.0.1 meta l4proto { tcp, udp } th dport 53 counter redirect to :41983
+    ip6 daddr ::1 meta l4proto { tcp, udp } th dport 53 counter redirect to :41983
+}
+chain bft_host_guard {
+    type filter hook postrouting priority -5; policy accept;
+    meta mark 0x220982 oifname "tun-bft-host" counter return
+NFT
+    if [ "$1" = 1 ]; then
+        echo '    meta mark 0x220982 counter drop'
+    fi
+    echo '}'
+}
+live() {
+    nft list chain inet bft_host_services exempt >/dev/null 2>&1 &&
+    ip link show dev "$dev" >/dev/null 2>&1 &&
+    ip -4 rule show | grep -q "fwmark $mark lookup $table" &&
+    ip -4 route show table "$table" | grep -q "^default dev $dev " &&
+    nft list chain inet fw4 bft_host_route 2>/dev/null | grep -q '0x00220982' &&
+    nft list chain inet fw4 bft_host_dns 2>/dev/null | grep -q '41983' &&
+    nft list chain inet fw4 bft_host_guard >/dev/null 2>&1
+}
+probe() {
+    live || return 1
+    curl -q --noproxy '*' -4 -fsS --max-time 6 https://www.cloudflare.com/cdn-cgi/trace |
+        awk -F= '/^ip=[0-9.]+$/ {print $2;ok=1} END{exit !ok}'
+}
+policy() {
+    ip -4 rule show | grep -q "fwmark $mark lookup $table" ||
+        ip -4 rule add pref 2 fwmark "$mark" lookup "$table"
+}
+run() {
+    test -s "$state" || exit 0
+    policy
+    sync_services
+    conf=$(mktemp /tmp/bft-host.XXXXXX)
+    trap 'rm -f "$conf"' EXIT
+    ucode "$tool" config "$state" >"$conf"
+    sing-box run -c "$conf" &
+    child=$!
+    trap 'kill "$child" 2>/dev/null || :; wait "$child" || :; exit 0' TERM INT
+    for i in 1 2 3 4 5 6 7 8; do
+        kill -0 "$child" || exit 1
+        if ip link show dev "$dev" >/dev/null 2>&1; then
+            ip -4 route replace default dev "$dev" table "$table" || { kill "$child"; exit 1; }
+            while kill -0 "$child" 2>/dev/null; do
+                sleep 4 &
+                wait $! || :
+                sync_services || previous=retry
+            done
+            wait "$child"
+            exit $?
+        fi
+        sleep 1
+    done
+    kill "$child"
+    exit 1
+}
+drop_policy() {
+    ip -4 rule del pref 2 fwmark "$mark" lookup "$table" 2>/dev/null || :
+}
+activate() {
+    "$service" stop >/dev/null 2>&1 || :
+    for delay in 1 2 3; do
+        ip link show dev "$dev" >/dev/null 2>&1 || break
+        sleep 1
+    done
+    if [ -s "$state" ]; then
+        "$service" enable && "$service" start || return 1
+        for i in 1 2 3 4 5; do live && return 0; sleep 1; done
+        return 1
+    else
+        "$service" disable >/dev/null 2>&1 || :
+        drop_policy
+        nft delete table inet bft_host_services 2>/dev/null || :
+    fi
+}
+# Only replace our own chains, in one nft transaction. The include persists
+# through fw4 reloads without restarting HomeProxy or flushing conntrack.
+install_rules() {
+    {
+        for chain in bft_host_socket bft_host_route bft_host_dns bft_host_guard; do
+            if nft list chain inet fw4 "$chain" >/dev/null 2>&1; then
+                echo "delete chain inet fw4 $chain"
+            fi
+        done
+        if [ -s "$fw" ]; then
+            echo 'table inet fw4 {'
+            cat "$fw"
+            echo '}'
+        fi
+    } >"$work/apply"
+    nft -f "$work/apply"
+}
+apply() {
+    mkdir -p "$dir"
+    work=$(mktemp -d /tmp/bft-host-change.XXXXXX)
+    trap 'rm -f "$work/"*; rmdir "$work"' EXIT
+    lock /var/lock/device-egress.lock
+    trap 'lock -u /var/lock/device-egress.lock; rm -f "$work/"*; rmdir "$work"' EXIT
+    cat >"$work/request"
+    ucode "$parser" host-select "$work/request" "$(cat /proc/sys/kernel/random/uuid)" >"$work/new" || exit 2
+    mode=$(jsonfilter -i "$work/request" -e '@.mode')
+    if [ "$mode" = delete ]; then
+        [ ! -s "$state" ] || exit 2
+        rm -f "$saved" /tmp/bft-router-preview.json
+        return 0
+    fi
+    if [ "$mode" = system ] && [ -s "$state" ]; then
+        cp "$state" "$saved.tmp" && mv "$saved.tmp" "$saved" || exit 6
+    fi
+    if [ -s "$work/new" ]; then
+        test -d /sys/fs/cgroup/services || exit 7
+        nft -c 'add rule inet fw4 mangle_output socket cgroupv2 level 1 "services" counter return' || exit 7
+        if flow_enabled; then exit 3; fi
+        if [ ! -s "$state" ]; then
+            ! nft list table inet bft_host_services >/dev/null 2>&1 || exit 4
+            ! nft list chain inet fw4 bft_host_route >/dev/null 2>&1 || exit 4
+            ! ip link show "$dev" >/dev/null 2>&1 || exit 4
+            [ -z "$(ip route show table "$table" 2>/dev/null)" ] || exit 4
+            ! ip rule | grep -Eq "lookup $table|fwmark $mark" || exit 4
+            ! ip -4 route show | grep -q '^172\.29\.252\.' || exit 4
+        fi
+        ucode "$tool" config "$work/new" >"$work/check"
+        sing-box check -c "$work/check" || exit 4
+        rules "$(jsonfilter -i "$work/new" -e '@.guard')" >"$work/nft"
+    fi
+    if [ -f "$fw" ]; then
+        grep -qx '# BFT Local router traffic' "$fw" || exit 4
+        cp "$fw" "$work/oldfw"
+    fi
+    if [ -f "$state" ]; then cp "$state" "$work/old"; fi
+    if [ -s "$work/new" ]; then
+        cp "$work/nft" "$fw.tmp" || exit 6
+        mv "$fw.tmp" "$fw" || exit 6
+    else
+        rm -f "$fw"
+    fi
+    if install_rules && replace_state "$work/new" && activate; then
+        if [ ! -s "$state" ] || probe >/dev/null; then
+            if [ -s "$state" ]; then rm -f "$saved"; fi
+            rm -f /tmp/bft-router-preview.json
+            return 0
+        fi
+    fi
+    if [ -f "$work/oldfw" ]; then cp "$work/oldfw" "$fw"; else rm -f "$fw"; fi
+    replace_state "$work/old"
+    install_rules && activate || exit 6
+    exit 5
+}
+replace_state() {
+    if [ -s "$1" ]; then cp "$1" "$state.tmp" && mv "$state.tmp" "$state"
+    else rm -f "$state"; fi
+}
+case "$1" in
+    run) run ;;
+    status)
+        status=system
+        if [ -s "$state" ]; then status=down; if live; then status=running; fi; fi
+        ucode "$parser" host-status "$status" ;;
+    apply) apply ;;
+    probe) probe ;;
+    disable) echo '{"mode":"system"}' | "$0" apply ;;
+    *) exit 1 ;;
+esac

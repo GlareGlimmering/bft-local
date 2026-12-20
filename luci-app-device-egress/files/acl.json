@@ -3,12 +3,12 @@
     "description": "View and manage device egress bindings",
     "read": {
       "ubus": {
-        "luci.device-egress": ["status", "subscriptions", "rulesetStatus"]
+        "luci.device-egress": ["preflight", "status", "subscriptions", "rulesetStatus", "accessStatus", "routerStatus"]
       }
     },
     "write": {
       "ubus": {
-        "luci.device-egress": ["setHPGuard", "beginRulesetUpload", "appendRulesetUpload", "commitRulesetUpload", "cancelRulesetUpload", "bind", "unbind", "setRoutingMode", "setPeerKey", "setRelayTarget", "setTunnelAddress", "rotateLocalKey", "initializeLocalKey", "createRoute", "discardNextKey", "addNode", "prepareTunnelKey", "initializeTunnel", "subscriptionSettings", "saveSubscription", "refreshSubscription", "removeSubscription", "useSubscriptionNode", "switchNode", "updateOptions", "saveUpdateOptions", "nodeSettings", "editSubscriptionNode"]
+        "luci.device-egress": ["previewRouter", "saveRouter", "routerProbe", "saveAccess", "setHPGuard", "beginRulesetUpload", "appendRulesetUpload", "commitRulesetUpload", "cancelRulesetUpload", "bind", "unbind", "setRoutingMode", "setPeerKey", "setRelayTarget", "setTunnelAddress", "rotateLocalKey", "initializeLocalKey", "createRoute", "discardNextKey", "addNode", "prepareTunnelKey", "initializeTunnel", "subscriptionSettings", "saveSubscription", "refreshSubscription", "removeSubscription", "useSubscriptionNode", "switchNode", "updateOptions", "saveUpdateOptions", "nodeSettings", "editSubscriptionNode"]
       }
     }
   }

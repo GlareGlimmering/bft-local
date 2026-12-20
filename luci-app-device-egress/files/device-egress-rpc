@@ -1,5 +1,7 @@
 #!/bin/sh
 . /usr/share/libubox/jshn.sh
+. /usr/share/device-egress/lan.sh
+. /usr/libexec/device-egress-managed-outlet
 
 backend=/usr/sbin/device-egress
 leases=/tmp/dhcp.leases
@@ -11,7 +13,7 @@ subscription_tool=/usr/libexec/device-egress-subscription.uc
 select_outlet() {
     outlet=${1:-wg_egress}
     case "$outlet" in
-        wg_egress) slot=0 ;;
+        wg_egress) slot=0; relay_config=/etc/device-egress/wg-hui/sing-box.json; relay_service=/etc/init.d/device-egress-hy2-test ;;
         wg_egress[2-9]|wg_egress[1-9][0-9])
             slot=${outlet#wg_egress}
             relay_config=/etc/device-egress/wg-hui$slot/sing-box.json
@@ -84,6 +86,13 @@ set_tunnel_address() (
         return 1
     }
     apply_address() {
+        if bft_native_link "$outlet"; then
+            ip -4 address replace "$1/32" dev "$outlet" || return 1
+            if ip -4 -o address show dev "$outlet" | grep -Fq " $2/32 "; then
+                ip -4 address del "$2/32" dev "$outlet" || return 1
+            fi
+            return 0
+        fi
         ubus call network reload >/dev/null || return 1
         [ "$was_up" = 1 ] || return 0
         # This netifd protocol reads addresses during setup. Calling up alone
@@ -145,6 +154,7 @@ $target
 EOF
     if [ "$mode" = switch ]; then
         json_get_vars owner tunnel current key address port previous
+        if binding_paused "${owner%% *}"; then result error 'This binding is paused.'; exit; fi
         owners=$("$backend" bindings | awk -v dev="$outlet" '$4 == dev {print $1, $2, $3}')
         [ -n "$owner" ] && [ "$owners" = "$owner" ] && [ "$(printf '%s\n' "$owners" | wc -l)" -eq 1 ] &&
             [ "$previous" = "$old_address:$old_port" ] && valid_tunnel_ipv4 "$tunnel" &&
@@ -236,7 +246,7 @@ active_leases() {
 discovered_devices() {
     {
         active_leases
-        ip -4 neigh show dev br-lan | awk '
+        for nic in $(lan_devices all); do ip -4 neigh show dev "$nic"; done | awk '
             $1 ~ /^[0-9.]+$/ && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE|PERMANENT|NOARP)$/ {
                 for (i = 2; i < NF; i++)
                     if ($i == "lladdr") print tolower($(i+1)), $1, "neighbor", "*"
@@ -245,7 +255,8 @@ discovered_devices() {
 }
 
 on_shared_lan() {
-    ip -4 route get "$1" 2>/dev/null | grep -Eq ' dev br-lan([[:space:]]|$)'
+    [ "${lan_cache+x}" ] || lan_cache=$(lan_devices)
+    lan_for_ip "$1" "$lan_cache" >/dev/null
 }
 
 result() {
@@ -541,10 +552,7 @@ initialize_tunnel() (
         { result error 'Enter the BFT Exit public key, endpoint and private tunnel IPv4.'; exit; }
     [ -x /usr/bin/sing-box ] && [ -x /lib/netifd/proto/wireguard.sh ] ||
         { result error 'Install sing-box and the WireGuard network protocol.'; exit; }
-    if ! ubus call network get_proto_handlers | jsonfilter -e '@.wireguard' | grep -q .; then
-        result error 'Restart the router once to load the newly installed WireGuard network protocol.'
-        exit
-    fi
+    driver=$(bft_wg_backend) || { result error 'Cannot query network services.'; exit; }
     initialize_local_key >/dev/null
     lock /var/lock/device-egress.lock || { result error 'Could not lock the device egress.'; exit; }
     scratch=
@@ -552,18 +560,22 @@ initialize_tunnel() (
     created=0
     cleanup() {
         if [ "$changed" = 1 ]; then
-            ifdown "$outlet" >/dev/null 2>&1
+            if [ "$driver" = native ]; then
+                if bft_native_link "$outlet"; then ip link del dev "$outlet"; fi
+            else
+                ifdown "$outlet" >/dev/null 2>&1
+            fi
             uci -q delete network.$peer_section
             uci -q delete network.$outlet
             uci commit network
-            ubus call network reload >/dev/null 2>&1
+            [ "$driver" = native ] || ubus call network reload >/dev/null 2>&1
         fi
         if [ "$created" = 1 ]; then
             "$relay_service" stop >/dev/null 2>&1
             "$relay_service" disable >/dev/null 2>&1
             rm -f "$relay_service" "$relay_config"
         fi
-        [ -z "$scratch" ] || { rm -f "$scratch/template" "$scratch/config"; rmdir "$scratch"; }
+        [ -z "$scratch" ] || { rm -f "$scratch/template" "$scratch/config" "$scratch/bound"; rmdir "$scratch"; }
         lock -u /var/lock/device-egress.lock
     }
     trap cleanup EXIT
@@ -613,7 +625,9 @@ EOF
     cat > "$scratch/template" <<EOF
 {"log":{"level":"warn"},"inbounds":[{"type":"direct","listen":"127.0.0.1","listen_port":$listen_port,"network":"udp","override_address":"$address","override_port":$port}],"outbounds":[{"type":"hysteria2","tag":"relay","tls":{"enabled":true}}],"route":{"final":"relay","auto_detect_interface":true}}
 EOF
-    if ! ucode "$subscription_tool" apply "$scratch/template" "$subscriptions/$id.json" "$revision" "$index" > "$scratch/config" 2>/dev/null ||
+    if ! ucode /usr/libexec/device-egress-relay.uc "$scratch/template" --bind "$(bound_interface)" > "$scratch/bound" ||
+       ! mv "$scratch/bound" "$scratch/template" ||
+       ! ucode "$subscription_tool" apply "$scratch/template" "$subscriptions/$id.json" "$revision" "$index" > "$scratch/config" 2>/dev/null ||
        ! /usr/bin/sing-box check -c "$scratch/config" >/dev/null 2>&1; then
         result error 'The selected node changed or could not be used. Refresh and try again.'
         exit
@@ -644,7 +658,14 @@ EOF
         result error 'Could not configure the WireGuard interface.'
         exit
     fi
-    if ! uci commit network || ! ubus call network reload >/dev/null || ! ifup "$outlet" >/dev/null 2>&1; then
+    start_outlet() {
+        if [ "$driver" = native ]; then
+            bft_native_up "$outlet"
+        else
+            ubus call network reload >/dev/null && ifup "$outlet" >/dev/null 2>&1
+        fi
+    }
+    if ! uci commit network || ! start_outlet; then
         result error 'Could not apply the WireGuard interface.'
         exit
     fi
@@ -743,9 +764,7 @@ persist_local_key() {
 report_status() {
     json_init
     offload=0
-    for option in flow_offloading flow_offloading_hw; do
-        [ "$(uci -q get "firewall.@defaults[0].$option")" != 1 ] || offload=1
-    done
+    flow_enabled && offload=1
     json_add_boolean offload "$offload"
     homeproxy=absent
     if [ -x /etc/init.d/homeproxy ]; then
@@ -850,6 +869,9 @@ EOF
         json_close_object
     fi
     forward=$(nft list chain inet fw4 device_egress_shared_forward 2>/dev/null)
+    local nic paused scope all_lans
+    scope=$(listen_scope)
+    all_lans=$(lan_devices all)
     json_add_array bindings
     while read -r ip mac dns iface table mode; do
         [ -n "$ip" ] || continue
@@ -858,6 +880,11 @@ EOF
         json_add_string mac "$mac"
         json_add_string dns "$dns"
         json_add_string interface "$iface"
+        nic=$(saved_lan "$ip" /etc/nftables.d/86-device-egress-shared.nft)
+        paused=0
+        binding_paused "$ip" && paused=1
+        json_add_boolean paused "$paused"
+        json_add_string lan "$nic"
         json_add_string routing_mode "${mode:-tun}"
         ready=0
         diagnostic=$("$backend" diagnose "$ip" 2>&1) && ready=1
@@ -879,8 +906,13 @@ EOF
     json_close_array
     json_add_array devices
     while IFS=' ' read -r mac ip source name; do
-        [ "$source" = binding ] || on_shared_lan "$ip" || continue
+        nic=$(saved_lan "$ip" /etc/nftables.d/86-device-egress-shared.nft) ||
+            nic=$(lan_for_ip "$ip" "$all_lans") || continue
+        paused=0
+        scope_includes "$scope" "$nic" || paused=1
         json_add_object ''
+        json_add_boolean paused "$paused"
+        json_add_string lan "$nic"
         json_add_string mac "$mac"
         json_add_string ip "$ip"
         json_add_string source "$source"
@@ -911,7 +943,7 @@ apply_binding() {
     if { [ "$source" != "$ip" ] || [ "${identity%% *}" != "$mac" ]; } &&
        { ! discovered_devices | awk -v mac="$mac" -v ip="$ip" '$1 == mac && $2 == ip { found=1 } END {exit !found}' ||
          ! on_shared_lan "$ip"; }; then
-        result error 'The selected IPv4 and MAC must match a discovered device on br-lan'
+        result error 'The selected IPv4 and MAC must match a discovered device on a monitored LAN interface'
         return
     fi
     if [ -n "$current" ]; then
@@ -1006,10 +1038,134 @@ ruleset_upload() {
     esac
 }
 
+access_status() (
+    set -f
+    json_init
+    json_add_array managed
+    for addr in $("$backend" bindings | awk '{print $1}'); do
+        binding_paused "$addr" && continue
+        nic=$(saved_lan "$addr" /etc/nftables.d/86-device-egress-shared.nft) || continue
+        json_add_object ''
+        json_add_string ip "$addr"
+        json_add_string lan "$nic"
+        json_close_object
+    done
+    json_close_array
+    json_add_string listen "$(listen_scope)"
+    json_add_string uplink "$(bound_interface)"
+    json_add_string guard "$(/usr/libexec/device-egress-hp-guard status)"
+    json_add_array available
+    for nic in $(lan_devices all); do json_add_string "" "$nic"; done
+    json_close_array
+    json_add_array effective
+    for nic in $(lan_devices); do json_add_string "" "$nic"; done
+    json_close_array
+    json_add_array uplinks
+    for nic in $(uplink_devices); do json_add_string "" "$nic"; done
+    json_close_array
+    json_dump
+)
+
+save_access() (
+    set -f
+    umask 077
+    fail_access() { result error "$1"; exit 1; }
+    json_load "$(cat)" || fail_access invalid
+    json_get_var confirmed pause || confirmed=
+    json_get_var scope listen || fail_access invalid
+    json_get_var wan uplink || fail_access invalid
+    case "$scope" in ''|*[!A-Za-z0-9_.\ -]*) fail_access invalid ;; esac
+    case "$wan" in *[!A-Za-z0-9_.-]*) fail_access invalid ;; esac
+    lock /var/lock/device-egress.lock || fail_access busy
+    work=; changed=; commit=0
+    cleanup_access() {
+        if [ "$commit" = 0 ] && [ -n "$work" ]; then
+            if [ -f "$work/previous" ]; then mv "$work/previous" "$access_file"
+            elif [ -f "$work/created" ]; then rm -f "$access_file"; fi
+            if [ -f "$work/sync" ]; then
+                BFT_LOCK_HELD=1 /usr/libexec/device-egress-shared sync-scope >/dev/null 2>&1 ||
+                    logger -t device-egress 'Check scope rollback'
+            fi
+            for entry in $changed; do
+                select_outlet "$entry"
+                mv "$work/$entry.old" "$relay_config"
+                [ ! -f "$work/$entry.active" ] || "$relay_service" restart >/dev/null 2>&1
+            done
+        fi
+        if [ -n "$work" ]; then rm -rf "$work"; fi
+        lock -u /var/lock/device-egress.lock
+    }
+    trap cleanup_access EXIT
+    trap 'exit 1' HUP INT TERM
+    choices=$(lan_devices all)
+    case "$scope" in
+        all) ;;
+        *) [ -n "$(echo "$scope" | tr -d ' ')" ] || fail_access invalid
+           for nic in $scope; do
+               printf '%s\n' "$choices" | grep -Fxq -e "$nic" || fail_access invalid
+           done ;;
+    esac
+    selected=$(lan_devices "$scope")
+    [ -n "$selected" ] || fail_access empty
+    if [ -n "$wan" ]; then
+        uplink_devices | grep -Fxq -e "$wan" && ip link show dev "$wan" >/dev/null || fail_access invalid
+    fi
+    bound=$("$backend" bindings) || fail_access busy
+    pause=; sync=0
+    for addr in $(echo "$bound" | awk '{print $1}'); do
+        nic=$(saved_lan "$addr" /etc/nftables.d/86-device-egress-shared.nft) || fail_access bound
+        if scope_includes "$scope" "$nic"; then
+            binding_paused "$addr" && sync=1
+        elif ! binding_paused "$addr"; then
+            pause="${pause:+$pause }$addr"
+            sync=1
+        fi
+    done
+    [ "$confirmed" = "$pause" ] || fail_access bound
+    mkdir -p /etc/device-egress || fail_access busy
+    work=$(mktemp -d /etc/device-egress/.access.XXXXXX) || fail_access busy
+    printf '%s\n%s\n' "$scope" "$wan" > "$work/next" || fail_access busy
+    if [ "$wan" != "$(bound_interface)" ]; then
+        outlets=$("$backend" outlets) || fail_access busy
+        for entry in $(echo "$outlets" | awk '{print $1}'); do
+            select_outlet "$entry" || fail_access relay
+            [ -f "$relay_config" ] || continue
+            cp -p "$relay_config" "$work/$entry.old" &&
+                ucode /usr/libexec/device-egress-relay.uc "$relay_config" --bind "$wan" > "$work/$entry.new" &&
+                sing-box check -c "$work/$entry.new" >/dev/null 2>&1 || fail_access relay
+            mv "$work/$entry.new" "$relay_config" || fail_access relay
+            changed="$entry $changed"
+            if "$relay_service" status >/dev/null 2>&1; then
+                touch "$work/$entry.active" || fail_access relay
+                "$relay_service" restart >/dev/null 2>&1 || fail_access relay
+                tries=0
+                until relay_listening "$listen_port"; do
+                    tries=$((tries+1)); [ "$tries" -lt 12 ] || fail_access relay
+                    sleep 0.25
+                done
+            fi
+        done
+    fi
+    if [ -f "$access_file" ]; then cp -p "$access_file" "$work/previous" || fail_access busy
+    else touch "$work/created" || fail_access busy; fi
+    mv "$work/next" "$access_file" || fail_access busy
+    if [ "$sync" = 1 ]; then
+        touch "$work/sync" || fail_access busy
+        BFT_LOCK_HELD=1 /usr/libexec/device-egress-shared sync-scope >/dev/null 2>&1 || fail_access scope
+    fi
+    if [ -f /etc/nftables.d/90-bft-hp-guard.nft ]; then
+        BFT_LOCK_HELD=1 /usr/libexec/device-egress-hp-guard on >/dev/null 2>&1 || fail_access guard
+    fi
+    commit=1
+    result ok ''
+) || :
+
 ruleset_status() {
     json_init
     local dir=/etc/device-egress/rulesets active kind digest
     json_add_string state "$("$backend" ruleset-status)"
+    json_add_string hp_listen "$(uci -q get homeproxy.control.listen_interfaces || :)"
+    json_add_string lan_devices "$(lan_devices | awk '{printf "%s%s", (NR>1?", ":""), $1}')"
     json_add_string guard "$(/usr/libexec/device-egress-hp-guard status)"
     json_add_string hp "$("$backend" hp-status)"
     json_add_int hp_count "$("$backend" bindings --with-mode | awk '$6=="hp"{n++} END{print n+0}')"
@@ -1107,6 +1263,9 @@ fetch_subscription() (
     if [ "$via" = 1 ]; then
         [ -n "$proxy" ] || { printf 'proxy'; exit 1; }
         set -- --noproxy '' --proxy "$proxy"
+    elif [ -s /etc/device-egress/router.json ]; then
+        # The host policy owns this request, including the no-fallback check.
+        set -- --noproxy '*'
     else
         # --noproxy alone does not bypass transparent policy routing on the host.
         if status=$(ubus call network.interface.wan status 2>/dev/null); then
@@ -1348,8 +1507,26 @@ change_subscription() (
     if mv "$scratch/new" "$file"; then rm -f "/tmp/bft-refresh-error-$id"; result ok ''; else result error '无法保存订阅'; fi
 )
 
+# Keep read-only diagnostics and recovery available even after offload
+# is enabled outside LuCI. A stale browser must not bypass the check.
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"rulesetStatus":{},"setHPGuard":{"state":"String"},"beginRulesetUpload":{},"appendRulesetUpload":{"token":"String","kind":"String","offset":"String","data":"String"},"commitRulesetUpload":{"token":"String"},"cancelRulesetUpload":{"token":"String"},"initializeLocalKey":{},"createRoute":{"name":"String","url":"String","expected":"String"},"discardNextKey":{"expected":"String"},"addNode":{"name":"String","url":"String"},"prepareTunnelKey":{"id":"String","revision":"String","index":"String"},"initializeTunnel":{"identity":"String","id":"String","revision":"String","index":"String","key":"String","address":"String","port":"String","tunnel":"String","outlet":"String"},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"url":"String","id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"switchNode":{"id":"String","revision":"String","index":"String","outlet":"String","owner":"String","tunnel":"String","current":"String","key":"String","address":"String","port":"String","previous":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String","outlet":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setRoutingMode":{"ip":"String","mode":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setTunnelAddress":{"outlet":"String","current":"String","tunnel":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String","outlet":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
+    call:preflight)
+        json_init
+        offload=0
+        flow_enabled && offload=1
+        json_add_boolean offload "$offload"
+        json_dump
+        exit 0 ;;
+    call:routerStatus|call:routerProbe|call:saveRouter|call:status|call:rulesetStatus|call:subscriptions|call:accessStatus|call:nodeSettings|call:subscriptionSettings|call:updateOptions|call:unbind|call:setHPGuard|call:cancelRulesetUpload) ;;
+    call:*)
+        if flow_enabled; then
+            result error 'Disable software and hardware flow offloading in Network > Firewall before configuring BFT Local.'
+            exit 0
+        fi ;;
+esac
+
+case "${1:-}:${2:-}" in
+    list:) printf '%s\n' '{"preflight":{},"status":{},"routerStatus":{},"routerProbe":{},"previewRouter":{"url":"String"},"saveRouter":{"mode":"String","source":"String","url":"String","name":"String","revision":"String","index":"String","guard":"String"},"accessStatus":{},"saveAccess":{"listen":"String","uplink":"String","pause":"String"},"rulesetStatus":{},"setHPGuard":{"state":"String"},"beginRulesetUpload":{},"appendRulesetUpload":{"token":"String","kind":"String","offset":"String","data":"String"},"commitRulesetUpload":{"token":"String"},"cancelRulesetUpload":{"token":"String"},"initializeLocalKey":{},"createRoute":{"name":"String","url":"String","expected":"String"},"discardNextKey":{"expected":"String"},"addNode":{"name":"String","url":"String"},"prepareTunnelKey":{"id":"String","revision":"String","index":"String"},"initializeTunnel":{"identity":"String","id":"String","revision":"String","index":"String","key":"String","address":"String","port":"String","tunnel":"String","outlet":"String"},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"url":"String","id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"switchNode":{"id":"String","revision":"String","index":"String","outlet":"String","owner":"String","tunnel":"String","current":"String","key":"String","address":"String","port":"String","previous":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String","outlet":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setRoutingMode":{"ip":"String","mode":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setTunnelAddress":{"outlet":"String","current":"String","tunnel":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String","outlet":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
     schedule:) subscription_schedule ;;
     call:updateOptions) update_options ;;
@@ -1373,6 +1550,44 @@ case "${1:-}:${2:-}" in
         else
             result error 'Could not change the guard. Check firewall4, flow offloading and HomeProxy.'
         fi ;;
+    call:previewRouter) (
+        umask 077
+        scratch=$(mktemp -d /tmp/bft-router-fetch.XXXXXX) || exit 1
+        trap 'rm -f "$scratch/"*; rmdir "$scratch"' EXIT
+        cat > "$scratch/request"
+        if ! ucode "$subscription_tool" host-url "$scratch/request" > "$scratch/url" 2>/dev/null; then
+            result error url; exit
+        fi
+        url=$(cat "$scratch/url")
+        if ! printf 'url = "%s"\n' "$url" | curl -q --config - --noproxy '*' -4 -fsL \
+            --proto '=https' --proto-redir '=https' --globoff --connect-timeout 4 --max-time 12 \
+            --max-filesize 1048576 --max-redirs 3 -A v2rayN -o "$scratch/data"; then
+            result error download; exit
+        fi
+        if ucode "$subscription_tool" host-preview "$scratch/data" "$scratch/url" "$(cat /proc/sys/kernel/random/uuid)" >"$scratch/profile" 2>/dev/null &&
+            ucode "$subscription_tool" host-list "$scratch/profile" >"$scratch/public" &&
+            mv -f "$scratch/profile" /tmp/bft-router-preview.json; then
+            cat "$scratch/public"
+        else result error empty; fi
+    ) ;;
+    call:routerStatus) /usr/libexec/device-egress-router status ;;
+    call:routerProbe)
+        if ip=$(/usr/libexec/device-egress-router probe 2>/dev/null); then result ok "$ip"
+        else result error unreachable; fi ;;
+    call:saveRouter)
+        if /usr/libexec/device-egress-router apply >/dev/null 2>&1; then result ok ''
+        else
+            case "$?" in
+                2) result error node ;;
+                3) result error offload ;;
+                4) result error conflict ;;
+                5) result error restored ;;
+                7) result error module ;;
+                *) result error partial ;;
+            esac
+        fi ;;
+    call:accessStatus) access_status ;;
+    call:saveAccess) save_access ;;
     call:rulesetStatus) ruleset_status ;;
     call:beginRulesetUpload) ruleset_upload begin ;;
     call:appendRulesetUpload) ruleset_upload append ;;

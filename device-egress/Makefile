@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=device-egress
-PKG_RELEASE:=16
+PKG_RELEASE:=17
 PKG_VERSION:=0.1.0
 
 PKG_BUILD_DEPENDS:=golang/host
@@ -59,8 +59,9 @@ define Package/device-egress/install
 	$(INSTALL_DATA) ./files/85-device-egress.nft $(1)/etc/nftables.d/
 	$(INSTALL_BIN) ./files/device-egress $(1)/usr/sbin/
 	$(INSTALL_DIR) $(1)/usr/share/device-egress
-	$(INSTALL_DATA) ./files/shared.nft ./files/shared.awk ./files/geoip.uc $(1)/usr/share/device-egress/
+	$(INSTALL_DATA) ./files/lan.sh ./files/shared.awk ./files/geoip.uc $(1)/usr/share/device-egress/
 	$(INSTALL_DIR) $(1)/usr/libexec
+	$(INSTALL_BIN) ./files/refresh-lan $(1)/usr/libexec/device-egress-refresh-lan
 	$(INSTALL_BIN) ./files/device-egress-shared $(1)/usr/libexec/
 	$(call GoPackage/Package/Install/Bin,$(1))
 	mv $(1)/usr/libexec/dnsobserver $(1)/usr/libexec/device-egress-dns

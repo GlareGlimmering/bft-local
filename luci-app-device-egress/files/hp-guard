@@ -1,35 +1,59 @@
 #!/bin/sh
 # The BFT device guard (-51) runs first. Only its authorized devices
 # can use managed WG interfaces. Everything else must reach singtun0.
-set -eu
+set -efu
 file=/etc/nftables.d/90-bft-hp-guard.nft
+. /usr/share/device-egress/lan.sh
+interfaces=$(lan_devices)
+paths=$(lan_paths)
 rules() {
+    local nic path peer net
+    [ -n "$1" ] || return 1
     cat <<'EOF'
 # Managed by BFT Local
 chain bft_hp_guard {
     type filter hook forward priority -50; policy accept;
-    iifname "br-lan" oifname "wg_egress*" jump device_egress_allow
-    iifname "br-lan" oifname != { "br-lan", "singtun0" } counter drop
-}
 EOF
-}
-offloaded() {
-    for opt in flow_offloading flow_offloading_hw; do
-        case "$(uci -q get "firewall.@defaults[0].$opt" || :)" in 1|on|yes|true) return 0;; esac
+    for nic in $1; do
+        valid_lan_name "$nic" || return 1
+        for path in "$@"; do
+            [ "$path" != "$1" ] || continue
+            peer=${path%=*}
+            net=${path#*=}
+            valid_lan_name "$peer" || return 1
+            [ "$nic" != "$peer" ] || continue
+            echo "$net" | grep -Eq '^[0-9.]+/[0-9]+$' || return 1
+            printf '    iifname "%s" oifname "%s" ip daddr %s counter return\n' "$nic" "$peer" "$net"
+        done
+        printf '    iifname "%s" oifname "wg_egress*" jump device_egress_allow\n' "$nic"
+        printf '    iifname "%s" oifname != { "%s", "singtun0" } counter drop\n' "$nic" "$nic"
     done
-    nft list ruleset 2>/dev/null | grep -Eq "flowtable |flow add @"
+    echo '}'
+}
+current_rules() {
+    rules "$interfaces" $paths
 }
 live() {
+    local nic chain
     chain=$(nft list chain inet fw4 bft_hp_guard 2>/dev/null) || return 1
-    echo "$chain" | grep -q 'hook forward priority -50;' &&
-    echo "$chain" | grep -Fq 'iifname "br-lan" oifname "wg_egress*" jump device_egress_allow' &&
-    echo "$chain" | grep -Eq 'iifname "br-lan" oifname != .*"singtun0".*counter .*drop'
+    echo "$chain" | grep -q 'hook forward priority -50;' || return 1
+    [ -n "$interfaces" ] || return 1
+    for nic in $interfaces; do
+        echo "$chain" | grep -Fq "iifname \"$nic\" oifname \"wg_egress*\" jump device_egress_allow" || return 1
+        echo "$chain" | grep -F "iifname \"$nic\" oifname != " | grep -F "\"$nic\"" | grep -F '"singtun0"' | grep -q ' drop' || return 1
+    done
 }
-owned() { [ ! -L "$file" ] && [ -f "$file" ] && rules | cmp -s - "$file"; }
+owned() {
+    local saved previous
+    [ ! -L "$file" ] && [ -f "$file" ] || return 1
+    saved=$(awk '$1=="iifname" && $5=="jump" {gsub(/"/,"",$2);print $2}' "$file")
+    previous=$(awk '$1=="iifname" && $5=="ip" && $6=="daddr" {gsub(/"/,"",$4);print $4 "=" $7}' "$file" | sort -u)
+    [ -n "$saved" ] && rules "$saved" $previous | cmp -s - "$file"
+}
 status() {
     if [ -e "$file" ] || [ -L "$file" ]; then
         if ! owned; then echo foreign
-        elif live && ! offloaded; then echo on
+        elif current_rules | cmp -s - "$file" && live && ! flow_enabled; then echo on
         else echo degraded; fi
     elif live; then echo degraded
     else echo off; fi
@@ -39,20 +63,20 @@ case "$1" in
     on|off) ;;
     *) exit 2;;
 esac
-lock /var/lock/device-egress.lock
+[ "${BFT_LOCK_HELD:-}" = 1 ] || lock /var/lock/device-egress.lock
 work=
-trap 'if [ -n "$work" ]; then rm -f "$work/new" "$work/old"; rmdir "$work"; fi; lock -u /var/lock/device-egress.lock' EXIT
+trap 'if [ -n "$work" ]; then rm -f "$work/new" "$work/old"; rmdir "$work"; fi; [ "${BFT_LOCK_HELD:-}" = 1 ] || lock -u /var/lock/device-egress.lock' EXIT
 state=$(status)
 [ "$state" != foreign ] || exit 1
 [ "$state" != "$1" ] || exit 0
 if [ "$1" = on ]; then
-    [ -x /etc/init.d/homeproxy ] && ip link show dev br-lan >/dev/null || exit 1
-    if offloaded; then exit 1; fi
+    [ -x /etc/init.d/homeproxy ] && [ -n "$interfaces" ] || exit 1
+    if flow_enabled; then exit 1; fi
 fi
 work=$(mktemp -d /etc/nftables.d/.bft-guard.XXXXXX)
 if [ -f "$file" ]; then cp -p "$file" "$work/old"; fi
 if [ "$1" = on ]; then
-    rules > "$work/new"
+    current_rules > "$work/new"
     mv "$work/new" "$file"
 else
     rm -f "$file"

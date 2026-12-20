@@ -3,6 +3,7 @@ set -eu
 
 binding=/etc/nftables.d/86-device-egress-shared.nft
 priority=1
+. /usr/share/device-egress/lan.sh
 rulesets=/etc/device-egress/rulesets
 
 active_rulesets() {
@@ -46,7 +47,7 @@ case "$command" in
             fi
             if [ -n "$scratch" ]; then
                 if [ -r "$managed_helper" ]; then discard_managed_outlet_backup "$scratch"; fi
-                rm -f "$scratch/old" "$scratch/new" "$scratch/rows" "$scratch/geoip.json" "$scratch/geoip.cidrs" "$scratch/geosite.json"
+                rm -f "$scratch/old" "$scratch/compiled" "$scratch/new" "$scratch/rows" "$scratch/geoip.json" "$scratch/geoip.cidrs" "$scratch/geosite.json"
                 rmdir "$scratch"
             fi
             lock -u /var/lock/device-egress.lock
@@ -73,7 +74,7 @@ outlet_table() {
 bindings() {
     [ -r "$binding" ] || return 0
     awk '
-        $1 == "#" && $2 == "device-egress-binding" { print $3, $4, $5, $6, $7 ($8 == "geoip" ? " geoip" : ""); rows++ }
+        $1 == "#" && $2 ~ /^device-egress-(binding|paused)$/ { print $3, $4, $5, $6, $7 ($8 == "geoip" ? " geoip" : ""); rows++ }
         $1 == "define" { legacy[$2] = $4 }
         END {
             if (!rows && legacy["de_ip"] != "")
@@ -95,11 +96,11 @@ outlets() {
 }
 
 check_offload() {
-    local option
-    for option in flow_offloading flow_offloading_hw; do
-        [ "$(uci -q get "firewall.@defaults[0].$option" || :)" != 1 ] ||
-            { echo "Disable $option before enabling device egress" >&2; return 1; }
-    done
+    if flow_enabled; then
+        echo 'Disable software and hardware flow offloading before enabling device egress.' >&2
+        return 1
+    fi
+    return 0
 }
 
 rules_at() {
@@ -112,7 +113,12 @@ check_priorities() {
     [ -z "$(printf '%s\n' "$previous" | grep -Fvx -e 'from all lookup local' -e 'from all fwmark 0x66 lookup 100' || :)" ] &&
         [ "$(printf '%s\n' "$previous" | grep -Fxc 'from all lookup local')" = 1 ] ||
         { echo 'IPv4 routing priority 0 contains an unsupported policy' >&2; return 1; }
-    expected=$(printf '%s\n' "$1" | awk 'NF >= 5 {print "from " $1 " iif br-lan lookup " $5; print "from " $1 " fwmark 0 iif br-lan lookup " $5}')
+    expected=$(printf '%s\n' "$1" | while read -r addr mac dns dev table mode; do
+        [ -n "$addr" ] || continue
+        nic=$(saved_lan "$addr" "$binding") || exit 1
+        echo "from $addr iif $nic lookup $table"
+        echo "from $addr fwmark 0 iif $nic lookup $table"
+    done) || return 1
     rules_at "$priority" | while IFS= read -r rule; do
         [ -z "$rule" ] || printf '%s\n' "$expected" | grep -Fxq "$rule" ||
             { echo "IPv4 routing priority $priority contains an unrelated policy" >&2; exit 1; }
@@ -133,9 +139,11 @@ wireguard_ready() {
 }
 
 check_path() {
-    rules_at "$priority" | grep -Fxq "from $1 fwmark 0 iif br-lan lookup $5" ||
+    local nic
+    nic=$(saved_lan "$1" "$binding") || return 1
+    rules_at "$priority" | grep -Fxq "from $1 fwmark 0 iif $nic lookup $5" ||
         { echo "IPv4 policy for $1 is missing" >&2; return 1; }
-    ip -4 route get "$3" from "$1" iif br-lan mark 0 2>/dev/null |
+    ip -4 route get "$3" from "$1" iif "$nic" mark 0 2>/dev/null |
         grep -Eq " dev $4 table $5([[:space:]]|$)" ||
         { echo "IPv4 routing for $1 does not use $4" >&2; return 1; }
 }
@@ -143,15 +151,17 @@ check_path() {
 # Old versions matched even HP-marked traffic. Remove only a known legacy
 # binding. The forward guard remains loaded throughout the migration.
 remove_legacy_policy() {
-    if rules_at "$priority" | grep -Fxq "from $1 iif br-lan lookup $5"; then
-        ip -4 rule del pref "$priority" from "$1" iif br-lan lookup "$5" || return 1
+    if rules_at "$priority" | grep -Fxq "from $1 iif $nic lookup $5"; then
+        ip -4 rule del pref "$priority" from "$1" iif "$nic" lookup "$5" || return 1
     fi
 }
 
 delete_rules() {
-    ip -4 rule del pref "$priority" from "$1" fwmark 0/0xffffffff iif br-lan lookup "$5" 2>/dev/null || :
+    local nic
+    nic=$(saved_lan "$1" "${6:-$binding}") || return 1
+    ip -4 rule del pref "$priority" from "$1" fwmark 0/0xffffffff iif "$nic" lookup "$5" 2>/dev/null || :
     remove_legacy_policy "$@" || return 1
-    ip -4 rule del pref 18000 from "$1" iif br-lan lookup "$5" 2>/dev/null || :
+    ip -4 rule del pref 18000 from "$1" iif "$nic" lookup "$5" 2>/dev/null || :
 }
 
 delete_route() {
@@ -159,6 +169,8 @@ delete_route() {
 }
 
 enable_binding() {
+    local nic
+    nic=$(saved_lan "$1" "$binding") || return 1
     local routes new_route=0
     guard_loaded "$@" || { echo "Firewall guard for $1 is missing" >&2; return 1; }
     wireguard_ready "$4" || return 1
@@ -171,14 +183,14 @@ enable_binding() {
     # Specify the mask: iproute2 may treat bare "fwmark 0" as no selector.
     # The split classifier preserves 0x66 only for traffic assigned to HP.
     remove_legacy_policy "$@" || return 1
-    if ! rules_at "$priority" | grep -Fxq "from $1 fwmark 0 iif br-lan lookup $5"; then
-        if ! ip -4 rule add pref "$priority" from "$1" fwmark 0/0xffffffff iif br-lan lookup "$5"; then
+    if ! rules_at "$priority" | grep -Fxq "from $1 fwmark 0 iif $nic lookup $5"; then
+        if ! ip -4 rule add pref "$priority" from "$1" fwmark 0/0xffffffff iif "$nic" lookup "$5"; then
             [ "$new_route" = 0 ] || delete_route "$@"
             return 1
         fi
     fi
     check_path "$@" || return 1
-    ip -4 rule del pref 18000 from "$1" iif br-lan lookup "$5" 2>/dev/null || :
+    ip -4 rule del pref 18000 from "$1" iif "$nic" lookup "$5" 2>/dev/null || :
 }
 
 enable_bindings() {
@@ -186,6 +198,7 @@ enable_bindings() {
     [ -n "$1" ] || return 0
     check_offload && check_priorities "$1" || return 1
     while read -r ip mac dns dev table mode; do
+        binding_paused "$ip" && continue
         enable_binding "$ip" "$mac" "$dns" "$dev" "$table" || ready=1
     done <<EOF
 $1
@@ -194,9 +207,24 @@ EOF
 }
 
 save_firewall() {
+    local candidates addr hw resolver outlet number kind nic
     local geoip_set= dns_set= set_name checksum rule_directory
     if [ -s "$scratch/rows" ]; then
-        if awk '$6 == "geoip" { found=1 } END { exit !found }' "$scratch/rows"; then
+        local scope state
+        scope=$(listen_scope) || return 1
+        candidates=$(lan_devices) || return 1
+        while read -r addr hw resolver outlet number kind; do
+            [ -n "$addr" ] || continue
+            # Preserve existing guards across reboots, link loss and HP changes.
+            if ! nic=$(saved_lan "$addr" "$binding"); then
+                nic=$(lan_for_ip "$addr" "$candidates") ||
+                    { echo "No eligible LAN interface for $addr" >&2; return 1; }
+            fi
+            state=active
+            scope_includes "$scope" "$nic" || state=paused
+            echo "$addr $hw $resolver $outlet $number ${kind:-tun} $nic $state"
+        done < "$scratch/rows" > "$scratch/compiled" || return 1
+        if awk '$8 == "active" && $6 == "geoip" { found=1 } END { exit !found }' "$scratch/compiled"; then
             rule_directory=$(active_rulesets) ||
                 { echo 'Upload GeoIP and GeoSite files on the Routing rules page first.' >&2; return 1; }
             read_geoip "$rule_directory/geoip.srs" ||
@@ -205,15 +233,16 @@ save_firewall() {
             checksum=$(sha256sum "$scratch/geoip.cidrs") || return 1
             geoip_set="device_egress_hp_geoip_$(printf '%.16s' "$checksum")"
             if [ -x /usr/libexec/device-egress-dns ] && [ -s "$rule_directory/geosite.srs" ]; then
-                checksum=$({ awk '$6 == "geoip" {print $1, $2}' "$scratch/rows" | sort; sha256sum < "$rule_directory/geosite.srs"; } | sha256sum)
+                checksum=$({ awk '$8 == "active" && $6 == "geoip" {print $1, $2}' "$scratch/compiled" | sort; sha256sum < "$rule_directory/geosite.srs"; } | sha256sum)
                 dns_set="device_egress_hp_dns_$(printf '%.16s' "$checksum")"
             else
                 echo 'HP mode requires the split DNS service and a GeoSite rule set.' >&2
                 return 1
             fi
         fi
-        awk -v geoip="$scratch/geoip.cidrs" -v geoip_set="$geoip_set" -v dns_set="$dns_set" \
-            -f /usr/share/device-egress/shared.awk "$scratch/rows" > "$scratch/new" || return 1
+        echo "# device-egress-topology $(lan_revision)" > "$scratch/new" || return 1
+        awk -v lan_paths="$(lan_paths)" -v geoip="$scratch/geoip.cidrs" -v geoip_set="$geoip_set" -v dns_set="$dns_set" \
+            -f /usr/share/device-egress/shared.awk "$scratch/compiled" >> "$scratch/new" || return 1
     fi
     if [ -f "$binding" ]; then
         cp -p "$binding" "$scratch/old" || return 1
@@ -292,7 +321,9 @@ hp_handoff_ready() {
     # Route lookups stay in the kernel and send no traffic.
     while read -r client mac dns dev table mode; do
         [ "$mode" = geoip ] || continue
-        ip -4 route get 192.0.2.1 from "$client" iif br-lan mark 0x66 2>/dev/null |
+        binding_paused "$client" && continue
+        nic=$(saved_lan "$client" "$binding") || return 1
+        ip -4 route get 192.0.2.1 from "$client" iif "$nic" mark 0x66 2>/dev/null |
             grep -Eq ' dev singtun0 table 100([[:space:]]|$)' || return 1
     done <<EOF
 $(bindings)
@@ -341,10 +372,30 @@ esac
 
 rows=$(bindings)
 case "$command" in
+    sync-scope)
+        # Caller holds the device lock and restores the prior scope on failure.
+        [ "${BFT_LOCK_HELD:-}" = 1 ] || exit 2
+        [ -n "$rows" ] || exit 0
+        check_priorities "$rows"
+        scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
+        trap 'rm -f "$scratch/old" "$scratch/new" "$scratch/rows" "$scratch/compiled" "$scratch/geoip.json" "$scratch/geoip.cidrs"; rmdir "$scratch"' EXIT
+        printf '%s\n' "$rows" > "$scratch/rows"
+        save_firewall || exit 1
+        while read -r ip mac dns dev table mode; do
+            if binding_paused "$ip"; then
+                delete_rules "$ip" "$mac" "$dns" "$dev" "$table"
+                if ! awk -v dev="$dev" '$2=="device-egress-binding" && $6==dev {seen=1} END{exit !seen}' "$binding"; then
+                    delete_route "$ip" "$mac" "$dns" "$dev" "$table"
+                fi
+            fi
+        done < "$scratch/rows"
+        enable_bindings "$rows"
+        ;;
     install-rulesets) shift; install_rulesets "$@" ;;
     split-geoip)
         [ "$#" = 3 ] && valid_ip "$2" && { [ "$3" = on ] || [ "$3" = off ]; } ||
             { echo 'Usage: device-egress split-geoip CLIENT_IPV4 on|off' >&2; exit 2; }
+        if binding_paused "$2"; then echo 'This binding is paused.' >&2; exit 1; fi
         previous=$(printf '%s\n' "$rows" | awk -v ip="$2" '$1 == ip')
         [ -n "$previous" ] || { echo 'Bind the device to a WireGuard outlet first' >&2; exit 1; }
         [ "$3" = off ] || hp_ready || exit 1
@@ -361,6 +412,7 @@ case "$command" in
         kept=$rows
         if [ "$command" = replace ]; then
             [ "$#" = 6 ] || exit 2
+            if binding_paused "${2%% *}"; then echo 'This binding is paused.' >&2; exit 1; fi
             removed=$(printf '%s\n' "$rows" | awk -v expected="$2" '$1 " " $2 " " $3 " " $4 == expected')
             [ -n "$removed" ] || { echo 'The previous binding changed; reload it before editing' >&2; exit 1; }
             mode=$(printf '%s\n' "$removed" | awk '$6 == "geoip" {print " geoip"}')
@@ -398,7 +450,7 @@ case "$command" in
 $removed
 EOF
             if [ "$old_ip:$old_table" != "$ip:$table" ]; then
-                delete_rules "$old_ip" "$old_mac" "$old_dns" "$old_dev" "$old_table"
+                delete_rules "$old_ip" "$old_mac" "$old_dns" "$old_dev" "$old_table" "$scratch/old"
             fi
             if ! awk -v dev="$old_dev" '$4 == dev { found=1 } END { exit !found }' "$scratch/rows"; then
                 delete_route "$old_ip" "$old_mac" "$old_dns" "$old_dev" "$old_table"
@@ -438,6 +490,7 @@ EOF
         fi
         [ "$#" = 2 ] && { [ "$2" = --all ] || valid_ip "$2"; } ||
             { echo 'Usage: device-egress unbind CLIENT_IPV4' >&2; exit 2; }
+        if [ "$2" != --all ] && binding_paused "$2"; then echo 'This binding is paused.' >&2; exit 1; fi
         removed=$(printf '%s\n' "$rows" | awk -v ip="$2" '$1 == ip || ip == "--all"')
         [ -n "$removed" ] || exit 0
         scratch=$(mktemp -d /etc/nftables.d/.device-egress.XXXXXX)
@@ -457,7 +510,7 @@ EOF
         save_firewall || { echo 'Could not save the binding change.' >&2; exit 1; }
         restore_on_exit=0
         while read -r ip mac dns dev table mode; do
-            delete_rules "$ip" "$mac" "$dns" "$dev" "$table"
+            delete_rules "$ip" "$mac" "$dns" "$dev" "$table" "$scratch/old"
             if ! awk -v dev="$dev" '$4 == dev { found=1 } END { exit !found }' "$scratch/rows"; then
                 delete_route "$ip" "$mac" "$dns" "$dev" "$table"
             fi
@@ -467,6 +520,7 @@ EOF
         [ -s "$scratch/rows" ] || /etc/init.d/device-egress disable
         ;;
     diagnose)
+        specific=${2:-}
         check_offload
         check_priorities "$rows"
         [ -n "$rows" ] || exit 1
@@ -475,6 +529,7 @@ EOF
             [ -n "$rows" ] || exit 1
         fi
         printf '%s\n' "$rows" | while read -r ip mac dns dev table mode; do
+            binding_paused "$ip" && { [ -z "$specific" ] && continue || exit 1; }
             guard_loaded "$ip" "$mac" "$dns" "$dev" "$table" &&
                 wireguard_ready "$dev" &&
                 check_path "$ip" "$mac" "$dns" "$dev" "$table" || exit 1

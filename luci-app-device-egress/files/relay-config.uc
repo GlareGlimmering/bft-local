@@ -13,7 +13,16 @@ if (length(config?.inbounds) != 1 || inbound?.type != 'direct' ||
     type(inbound.override_address) != 'string' || type(inbound.override_port) != 'int')
     die('Expected a single loopback UDP forwarding input');
 
-if (length(ARGV) == 1) {
+if (ARGV[1] == '--bind') {
+    if (ARGV[2]) {
+        delete config.route.auto_detect_interface;
+        config.route.default_interface = ARGV[2];
+    } else {
+        delete config.route.default_interface;
+        config.route.auto_detect_interface = true;
+    }
+    printf('%J\n', config);
+} else if (length(ARGV) == 1) {
     printf('%d %s %d\n', inbound.listen_port, inbound.override_address, inbound.override_port);
 } else {
     inbound.override_address = ARGV[1];

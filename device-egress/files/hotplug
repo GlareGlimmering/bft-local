@@ -4,4 +4,9 @@ case "$ACTION:$INTERFACE" in
             /usr/sbin/device-egress enable || logger -t device-egress 'Dedicated LAN policy is not ready'
         fi
         ;;
+    ifup:*|ifupdate:*|ifdown:*)
+        if /etc/init.d/device-egress enabled && [ -x /usr/libexec/device-egress-refresh-lan ]; then
+            (sleep 2; /usr/libexec/device-egress-refresh-lan || logger -t device-egress 'LAN refresh failed') </dev/null >/dev/null 2>&1 &
+        fi
+        ;;
 esac

@@ -15,6 +15,44 @@ managed_outlet_paths() {
     managed_port=$((51874 + ${managed_suffix:-0}))
 }
 
+# netifd discovers protocol scripts at daemon startup. On a fresh install
+# keep the standard UCI profile for next boot and own only this live link.
+bft_wg_backend() {
+    local handlers
+    handlers=$(ubus call network get_proto_handlers) || return 1
+    [ -n "$handlers" ] || return 1
+    if printf '%s' "$handlers" | jsonfilter -e '@.wireguard' | grep -q .; then
+        echo netifd
+    else
+        echo native
+    fi
+}
+
+bft_native_link() {
+    [ "$(cat "/sys/class/net/$1/ifalias" 2>/dev/null)" = "bft-local:$1" ] &&
+        wg show "$1" public-key >/dev/null 2>&1
+}
+
+bft_native_up() (
+    managed_outlet_paths "$1" || exit 1
+    addr=$(uci -q get "network.$1.addresses") || exit 1
+    pub=$(uci -q get "network.$managed_peer.public_key") || exit 1
+    [ "${addr#*/}" = 32 ] &&
+        [ "$(uci -q get "network.$managed_peer.endpoint_host")" = 127.0.0.1 ] &&
+        [ "$(uci -q get "network.$managed_peer.endpoint_port")" = "$managed_port" ] || exit 1
+    ip link add dev "$1" type wireguard || exit 1
+    dev=$1
+    trap 'ip link del dev "$dev" 2>/dev/null || :' EXIT
+    trap 'exit 1' INT TERM HUP
+    ip link set dev "$dev" alias "bft-local:$dev" &&
+        uci -q get "network.$dev.private_key" | wg set "$dev" private-key /dev/stdin \
+            peer "$pub" endpoint "127.0.0.1:$managed_port" allowed-ips 0.0.0.0/0 persistent-keepalive 25 &&
+        [ "$(wg show "$dev" public-key)" = "$(uci -q get "network.$dev.private_key" | wg pubkey)" ] &&
+        ip -4 address add "$addr" dev "$dev" &&
+        ip link set dev "$dev" mtu 1380 up || exit 1
+    trap - EXIT
+)
+
 is_managed_outlet() (
     managed_outlet_paths "$1" || exit 1
     # A legacy primary profile may hold the only copy of the shared key.
@@ -61,10 +99,15 @@ stage_managed_outlet() (
 
     "$managed_service" stop >/dev/null 2>&1 &&
         "$managed_service" disable >/dev/null 2>&1 || exit 1
-    if [ -f "$backup/interface" ]; then ifdown "$managed_iface" >/dev/null 2>&1 || exit 1; fi
+    if bft_native_link "$managed_iface"; then
+        touch "$backup/native" && ip link del dev "$managed_iface" || exit 1
+    elif [ -f "$backup/interface" ]; then
+        ifdown "$managed_iface" >/dev/null 2>&1 || exit 1
+    fi
     uci -q delete "network.$managed_peer" &&
         uci -q delete "network.$managed_iface" &&
-        uci commit network && ubus call network reload >/dev/null || exit 1
+        uci commit network || exit 1
+    [ -f "$backup/native" ] || ubus call network reload >/dev/null || exit 1
     for attempt in 1 2 3 4 5; do
         if ! ip link show dev "$managed_iface" >/dev/null 2>&1; then break; fi
         sleep 1
@@ -84,18 +127,22 @@ restore_managed_outlet() (
     cp -p "$backup/service" "$managed_service" &&
         cp -p "$backup/config" "$managed_config" &&
         uci -m import network < "$backup/network" &&
-        uci commit network &&
-        ubus call network reload >/dev/null || exit 1
+        uci commit network || exit 1
+    [ -f "$backup/native" ] || ubus call network reload >/dev/null || exit 1
     if [ -f "$backup/enabled" ]; then "$managed_service" enable || exit 1; fi
     if [ -f "$backup/running" ]; then "$managed_service" start || exit 1; fi
-    if [ -f "$backup/interface" ]; then ifup "$managed_iface" >/dev/null || exit 1; fi
+    if [ -f "$backup/native" ]; then
+        bft_native_link "$managed_iface" || bft_native_up "$managed_iface" || exit 1
+    elif [ -f "$backup/interface" ]; then
+        ifup "$managed_iface" >/dev/null || exit 1
+    fi
 )
 
 discard_managed_outlet_backup() {
     for backup in "$1"/wg_egress*; do
         [ -d "$backup" ] || continue
         rm -f "$backup/network" "$backup/service" "$backup/config" \
-            "$backup/running" "$backup/enabled" "$backup/interface" "$backup/staged"
+            "$backup/native" "$backup/running" "$backup/enabled" "$backup/interface" "$backup/staged"
         rmdir "$backup"
     done
 }

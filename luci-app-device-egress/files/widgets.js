@@ -60,7 +60,8 @@ function brand(title, currentPage) {
     const pages = [
         ['overview', 'BFT Local'],
         ['subscriptions', tr('Subscriptions', '订阅')],
-        ['rulesets', tr('Routing rules', '分流规则')]
+        ['rulesets', tr('Routing rules', '分流规则')],
+        ['access', tr('Access control', '访问控制')]
     ];
     return E('div', {}, [
         E('div', { class: 'bft-brandbar' }, [

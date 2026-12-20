@@ -1,16 +1,19 @@
 'use strict';
 'require view';
-'require view.device-egress.widgets-v54 as widgets';
-'require view.device-egress.overview-v54 as overview';
-'require view.device-egress.subscriptions-v54 as subscriptions';
-'require view.device-egress.rulesets-v54 as rulesets';
+'require rpc';
+'require view.device-egress.widgets-v56 as widgets';
+'require view.device-egress.overview-v56 as overview';
+'require view.device-egress.subscriptions-v56 as subscriptions';
+'require view.device-egress.rulesets-v56 as rulesets';
+'require view.device-egress.access-v56 as access';
 
-const pages = { overview, subscriptions, rulesets };
+const check = rpc.declare({ object: 'luci.device-egress', method: 'preflight', reject: true });
+const pages = { overview, subscriptions, rulesets, access };
 const tr = widgets.tr;
 
 return view.extend({
 	async load() {
-		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v54.css') });
+		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v56.css') });
 		this.style = css;
 		await new Promise((resolve, reject) => {
 			css.onload = resolve;
@@ -37,7 +40,18 @@ return view.extend({
 			content.setAttribute('aria-busy', 'true');
 			content.inert = true;
 			try {
-				const data = await pages[page].load();
+				const env = await check();
+                if (attempt !== revision) return;
+                if (env.offload) {
+                    content.replaceChildren(E('section', { class: 'bft-card bft-rulesets' }, [
+                        E('h3', {}, [tr('Disable flow offloading first', '请先关闭流量分载')]),
+                        E('p', {}, [tr('In Network → Firewall, disable software and hardware flow offloading, then save and apply. This can reduce WAN throughput.', '请前往网络 → 防火墙，关闭软件和硬件流量分载并保存应用。关闭后可能降低 WAN 吞吐量。')]),
+                        E('a', { class: 'bft-button', href: L.url('admin','network','firewall') }, [tr('Firewall settings', '防火墙设置')]),
+                        E('button', { type: 'button', class: 'bft-button', click: () => location.reload() }, [tr('Check again', '重新检查')])
+                    ]));
+                    return;
+                }
+                const data = await pages[page].load();
 				if (attempt !== revision) return;
 				const pane = pages[page].render(data);
 				if (href) history.pushState(null, '', href);
@@ -83,7 +97,7 @@ return view.extend({
 		onLocationChange();
 
 		return E('div', { class: 'bft-main bft-ui bft-page' }, [
-			E('div', { class: 'bft-toasts' }), brand, content, E("small", { class: "bft-version" }, ["BFT Local · 2.0.2-1"])
+			E('div', { class: 'bft-toasts' }), brand, content, E("small", { class: "bft-version" }, ["BFT Local · 2.1.0-rc.1"])
 		]);
 	},
 

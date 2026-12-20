@@ -1,0 +1,20 @@
+#!/bin/sh
+# Run on interface events, never poll. Serialise with access and binding edits.
+set -eu
+. /usr/share/device-egress/lan.sh
+lock /var/lock/device-egress.lock
+trap 'lock -u /var/lock/device-egress.lock' EXIT
+export BFT_LOCK_HELD=1
+binding=/etc/nftables.d/86-device-egress-shared.nft
+guard=/usr/libexec/device-egress-hp-guard
+[ -s "$binding" ] || [ -f /etc/nftables.d/90-bft-hp-guard.nft ] || exit 0
+if flow_enabled; then
+    logger -t device-egress 'Disable flow offloading to apply LAN changes'
+    exit 1
+fi
+if [ -s "$binding" ] && ! grep -Fxq "# device-egress-topology $(lan_revision)" "$binding"; then
+    /usr/libexec/device-egress-shared sync-scope || logger -t device-egress 'Check LAN policies and tunnel readiness'
+fi
+if [ -x "$guard" ] && [ -f /etc/nftables.d/90-bft-hp-guard.nft ]; then
+    "$guard" on
+fi

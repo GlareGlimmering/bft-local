@@ -2,7 +2,7 @@
 set -eu
 
 case "${1:-}" in
-    version) echo "BFT Local 2.0.2-1"; exit 0 ;;
+    version) echo "BFT Local 2.2.0"; exit 0 ;;
     doctor|status)
         failed=0
         check() {
@@ -10,12 +10,12 @@ case "${1:-}" in
             if "$@" >/dev/null 2>&1; then echo "OK    $label"
             else echo "CHECK $label"; failed=1; fi
         }
-        echo 'BFT Local 2.0.2-1'
-        check 'LuCI menu' grep -q panel-v54 /usr/share/luci/menu.d/luci-app-device-egress.json
-        for file in panel overview widgets subscriptions rulesets; do
-            check "$file" test -s "/www/luci-static/resources/view/device-egress/$file-v54.js"
+        echo 'BFT Local 2.2.0'
+        check 'LuCI menu' grep -q panel-v56 /usr/share/luci/menu.d/luci-app-device-egress.json
+        for file in panel overview widgets subscriptions rulesets access; do
+            check "$file" test -s "/www/luci-static/resources/view/device-egress/$file-v56.js"
         done
-        check CSS test -s /www/luci-static/resources/view/device-egress/editor-v54.css
+        check CSS test -s /www/luci-static/resources/view/device-egress/editor-v56.css
         check ACL test -s /usr/share/rpcd/acl.d/luci-app-device-egress.json
         for tool in wg nft sing-box ip device-egress; do check "$tool" command -v "$tool"; done
         n=0
@@ -58,12 +58,14 @@ if ! IFS= read -r answer || [ "$answer" != "$confirm" ]; then
     exit 0
 fi
 
+if [ -f /etc/device-egress/router.json ]; then /usr/libexec/device-egress-router disable; fi
 if [ -f /etc/nftables.d/90-bft-hp-guard.nft ]; then /usr/libexec/device-egress-hp-guard off; fi
 if [ -x /etc/init.d/device-egress ]; then
     /usr/sbin/device-egress unbind --all
     /etc/init.d/device-egress stop
     /etc/init.d/device-egress disable
 fi
+rm -f /tmp/bft-router-preview.json
 if [ "$purge" = 1 ]; then
     . /usr/libexec/device-egress-managed-outlet
     for outlet in $(device-egress outlets | awk '{print $1}'); do
@@ -82,4 +84,4 @@ if [ "$purge" = 1 ]; then
     rm -rf /etc/device-egress
     rm -f /tmp/bft-refresh-error-* /var/run/bft-local-subscriptions.day
 fi
-echo 'BFT Local uninstalled.'
+echo 'BFT Local uninstalled. If the menu remains, sign out of LuCI, close the tab and sign in again.'

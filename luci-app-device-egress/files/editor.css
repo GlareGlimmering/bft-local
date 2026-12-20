@@ -202,3 +202,62 @@ html[data-bft-theme=dark] .bft-ui .bft-health.warn { color:#ffbf77 }
 .bft-ui .bft-route-devices > div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
 .bft-ui .bft-route-devices span { flex: 1 1 110px; overflow-wrap: anywhere; }
 .bft-ui .bft-route-devices code { font-variant-numeric: tabular-nums; user-select: all; }
+
+.bft-ui .bft-access .bft-field { grid-column:auto; display:flex; flex-direction:column; align-items:stretch; gap:10px; min-width:0; }
+.bft-ui .bft-access select { width:100%; min-height:42px; padding:8px 12px; border:1px solid var(--control-border); border-radius:8px; color:var(--ink); background:var(--field); }
+.bft-ui .bft-access small,.bft-ui .bft-access p { color:var(--subtle); font-weight:400; }
+.bft-ui .bft-interface-list:not([hidden]) { display:flex; flex-wrap:wrap; gap:8px; }
+.bft-ui .bft-access .bft-interface { position:relative; display:inline-flex; margin:0; padding:0; cursor:pointer; }
+.bft-ui .bft-access .bft-interface input[type=checkbox] {
+    position:absolute; width:1px; height:1px; min-height:0; margin:0; padding:0; border:0;
+    clip-path:inset(50%); opacity:0;
+}
+.bft-ui .bft-interface-name {
+    display:inline-flex; align-items:center; gap:10px; min-height:44px; box-sizing:border-box;
+    padding:8px 15px; border:1px solid var(--control-border); border-radius:10px;
+    color:var(--ink); background:var(--field); font:inherit; font-weight:600;
+}
+.bft-ui .bft-interface-name::before {
+    content:''; display:block; box-sizing:border-box; width:17px; height:17px;
+    border-radius:5px; border:1px solid var(--control-border); background:var(--surface);
+}
+.bft-ui .bft-interface input:checked + .bft-interface-name {
+    color:var(--primary); background:var(--tint); border-color:var(--primary);
+}
+.bft-ui .bft-interface input:checked + .bft-interface-name::before {
+    background:var(--primary); border-color:var(--primary);
+}
+.bft-ui .bft-interface input:checked + .bft-interface-name::after {
+    content:''; position:absolute; left:22px; top:50%; width:5px; height:9px;
+    box-sizing:content-box; border:solid var(--on-primary); border-width:0 2px 2px 0;
+    transform:translateY(-61%) rotate(45deg);
+}
+.bft-ui .bft-interface:hover .bft-interface-name { border-color:var(--primary); }
+.bft-ui .bft-interface input:focus-visible + .bft-interface-name { outline:2px solid var(--focus); outline-offset:3px; }
+.bft-ui .bft-interface input:disabled + .bft-interface-name { opacity:.7; cursor:default; }
+@media (prefers-reduced-motion:no-preference) {
+    .bft-ui .bft-interface-name { transition:background-color .15s, border-color .15s, color .15s; }
+}
+.bft-ui .bft-access .bft-actions { justify-content:flex-end; }
+
+.bft-ui .bft-paused { filter:grayscale(1); opacity:.66; color:var(--subtle); }
+.bft-ui .bft-paused small { display:block; font-weight:400; }
+
+.bft-ui .bft-access-stack { display:grid; gap:20px; grid-template-columns:minmax(0,1fr); }
+.bft-ui .bft-host [hidden] { display:none !important; }
+.bft-ui .bft-host-title,.bft-ui .bft-host-guard,.bft-ui .bft-host-state { display:flex; align-items:center; gap:10px; }
+.bft-ui .bft-host-title { justify-content:space-between; flex-wrap:wrap; }
+.bft-ui .bft-host-title h3 { margin:0; }
+.bft-ui .bft-host-state { font-size:.9em; color:var(--subtle); overflow-wrap:anywhere; }
+.bft-ui .bft-host-state::before { content:""; width:8px; height:8px; flex:none; background:currentColor; border-radius:50%; }
+.bft-ui .bft-host-state[data-state=running]::before { background:#16aa7f; }
+.bft-ui .bft-host-state[data-state=down],.bft-ui .bft-host p.bft-host-error { color:var(--error-ink); }
+.bft-ui .bft-host-guard { margin-top:16px; min-height:40px; cursor:pointer; }
+.bft-ui .bft-host-guard input { accent-color:var(--primary); width:18px; height:18px; margin:0; }
+.bft-ui .bft-host p { min-height:1.5em; margin:8px 0; font-variant-numeric:tabular-nums; }
+.bft-ui .bft-host select { min-width:0; text-overflow:ellipsis; }
+
+.bft-ui .bft-host .bft-field input { box-sizing:border-box; width:100%; min-width:0; min-height:42px; border:1px solid var(--control-border); border-radius:8px; padding:8px 12px; background:var(--field); color:var(--ink); font:inherit; }
+.bft-ui .bft-host .bft-field button { align-self:flex-start; }
+.bft-ui .bft-host .bft-actions { flex-wrap:wrap; }
+.bft-ui .bft-host .bft-button-kind-negative { margin-inline-end:auto; }

@@ -2,6 +2,7 @@
 START=98
 STOP=10
 start() {
+    /usr/libexec/device-egress-refresh-lan || logger -t device-egress 'LAN refresh failed'
     /etc/init.d/device-egress-dns start
     /usr/sbin/device-egress enable
 }

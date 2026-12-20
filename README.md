@@ -6,7 +6,9 @@ BFT Local for ImmortalWrt is the ImmortalWrt component of Better Fingerprint Tra
 
 BFT Local runs on the lab router and selects which devices take the experimental route. The BFT relay carries their traffic and BFT Exit manages the receiving endpoint.
 
-## Stable v2.0.2
+## Stable v2.2.0
+
+On first install, BFT Local starts its own WireGuard interface if netifd has not yet registered the protocol. No router restart is required. The profile is saved in UCI for netifd to manage on the next boot.
 
 Editing or overwriting a node now updates the routes that use it. Local checks the replacement configuration, restarts only affected running forwarders and rolls back if a listener fails to start. Confirm connectivity after changing credentials. A running listener alone does not prove the relay accepted the new credentials.
 
@@ -24,29 +26,41 @@ BFT Local works with [BFT Exit](https://github.com/GlareGlimmering/bft-exit) or 
 - Manage HTTPS subscriptions independently. Add a HY2 node by URL, edit nodes, and choose an egress per device. Update subscriptions manually or on a schedule.
 - Use TUN mode or hand matching traffic to HomeProxy in HP mode using uploaded GeoIP and GeoSite SRS files.
 
-## Installation or upgrade
+## Access control and router traffic
+
+Disable software and hardware flow offloading before installing. Review the selected LAN interfaces before enabling the optional HomeProxy Kill Switch.
+
+**Router traffic** in **Access control** defaults to System / HomeProxy. For independent router traffic on ImmortalWrt, install the matching `kmod-nft-socket` module and use a firmware with cgroup v2 and procd service groups. Select BFT Local and a regular TLS-verified HY2 node, then save. Keep the Kill Switch enabled to block fallback. Saving tests HTTPS against Cloudflare and restores the previous profile on failure. Select System to remove this policy. Paste a standalone HY2 URL or load an HTTPS subscription and select a node. Updates are previews until you save. System mode keeps the router profile for reuse. Delete it separately in System mode. Device subscriptions and keys are independent.
+
+The router policy covers local IPv4 TCP and UDP applications. Loopback DNS goes to 1.1.1.1 through the selected tunnel. Hostname-based upstreams bootstrap IPv4 over 223.5.5.5. The guard blocks public IPv6 TCP/UDP for managed applications. ICMP, LAN services, replies, and the independent HomeProxy and device transport services remain outside this policy. Reserve routing table 22982, marks 0x220982 and 0x220983, loopback port 41983 and 172.29.252.0/30.
+
+Open **Access control** to select one or more LAN devices. Local defaults to all directly connected IPv4 Ethernet, bridge and VLAN networks, independently of HomeProxy. **Bind interface** selects the uplink for Local to Relay connections. Automatic selection uses the system route. Local excludes the WAN zone, default uplinks, loopback and common tunnel interfaces. Check **Routing rules** for the detected devices. After confirmation, excluding an interface pauses its bindings and makes its devices read-only. Selecting it again restores the saved routes and routing modes. Excluded devices follow the remaining router policies and may reach the WAN directly. SSH replies from bound devices on TCP port 22 can reach the router for sessions it initiated, subject to its input firewall. Each binding stores its ingress device so it can be removed while the link is down. After moving a device across networks, remove its previous binding and bind it again. Review the Kill Switch scope and reapply it when the LAN topology changes. Existing v2.0.2 bindings retain their original bridge.
+
+## Stable v2.2.0 installation or upgrade
+
+Run `opkg update` to refresh the package index before installing dependencies. The optional router traffic feature also requires `opkg install kmod-nft-socket` and cgroup v2.
 
 A clean installation starts without device bindings. Back up the router configuration and BFT data before upgrading. Existing HP bindings need a running HomeProxy TUN and both rule sets. Keep software and hardware flow offloading disabled. The installer reloads firewall4.
 
-On versions that already include the Local updater, run `bftlocal update v2.0.2`. For earlier builds, use the installer below.
+On versions that already include the Local updater, run `bftlocal update v2.2.0`. For earlier builds, use the installer below.
 
-The [v2.0.2 stable release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.0.2) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
+The [v2.2.0 stable release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.2.0) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
 
 ```sh
 installer=$(mktemp) &&
-wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.0.2/install.sh &&
+wget -O "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.2.0/install.sh &&
 sh "$installer"
 ```
 
-For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.0.2/bftexit-install-v2.0.2-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
+For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.2.0/bftexit-install-v2.2.0-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-v2.0.2-aarch64_generic.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-v2.2.0-aarch64_generic.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
-The bundle includes all three BFT packages. Install any missing system dependencies from your firmware feeds before running it offline. The bundle installs `device-egress 0.1.0-16`, `luci-app-device-egress 2.0.2-1`, and `bftexit 2.0.2-1`. Existing bindings and configuration are reused.
+The bundle includes all three BFT packages. Install any missing system dependencies from your firmware feeds before running it offline. The bundle installs `device-egress 0.1.0-17`, `luci-app-device-egress 2.2.0-1`, and `bftexit 2.2.0-1`. Existing bindings and configuration are reused.
 
 ### Build from source
 
@@ -74,9 +88,11 @@ The globe menu switches between English and Simplified Chinese. On a fresh insta
 
 Open **Services → BFT Local → Routing rules**. Saved file sizes, SHA-256 prefixes, the save time and HP binding count are read back from the router. Uploading a pair leaves existing TUN bindings in TUN mode.
 
-With HomeProxy TUN installed and flow offloading disabled, turn on **HomeProxy Kill Switch** to restrict forwarding from `br-lan`. BFT checks device bindings first. The guard accepts the designated BFT paths and allows `singtun0` through to the remaining firewall rules. Other routed exits are blocked, including secondary LANs. The switch persists across firewall4 reloads and is removed by BFT Local uninstall. Check it with `bftlocal doctor`.
+An active BFT binding always blocks direct WAN fallback. TUN mode works without HomeProxy. HP mode delegates matching traffic to HomeProxy TUN and keeps other traffic on the assigned BFT tunnel. Without a functioning HP handoff, traffic selected for HP can fail. A stopped tunnel does not authorize fallback.
 
-This assumes the test router interface names and an active firewall4 ruleset. Router-originated traffic, HomeProxy DIRECT decisions and periods without firewall rules are outside this guard. Keep a management session available when testing.
+The optional **HomeProxy Kill Switch** covers unbound devices on the monitored interfaces. Enable it only if HomeProxy TUN covers those interfaces. Otherwise unbound devices there may lose internet connectivity. Directly connected IPv4 LAN destinations are subject to firewall4 zone policies. An upstream private subnet is still an uplink. Bound devices cannot forward IPv6. Check the effective scope after changing VLANs and run `bftlocal doctor`.
+
+Router-originated traffic, HomeProxy DIRECT decisions and periods without firewall rules are outside this guard. Keep a management session available when testing.
 
 ### Experimental HomeProxy split
 
