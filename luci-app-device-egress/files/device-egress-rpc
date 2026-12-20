@@ -401,25 +401,110 @@ pending_identity() {
     valid_subscription_id "$id" && valid_subscription_id "$revision" &&
         printf '%s\n' "$index" | grep -Eq '^[0-9]{1,6}$' || return 1
     pending="/etc/device-egress/.pending-$id-$index"
+    # A subscription can be empty or change order. Keep the key on the
+    # subscription until its first successfully initialized tunnel.
+    if [ -f "/etc/device-egress/.pending-$id-sub" ]; then
+        pending="/etc/device-egress/.pending-$id-sub"
+    fi
     [ ! -L "$pending" ]
+}
+
+# Caller holds device-egress.lock. Never replace a key that has already been copied.
+reserve=/etc/device-egress/.next-route
+primary=/etc/device-egress/wg-hui/private.key
+ensure_key_file() {
+    local dest="$1" tmp public
+    [ ! -L "$dest" ] || return 1
+    if [ ! -e "$dest" ]; then
+        tmp=$(mktemp /etc/device-egress/.key.XXXXXX) || return 1
+        wg genkey > "$tmp" && mv "$tmp" "$dest" ||
+            { rm -f "$tmp"; return 1; }
+    fi
+    [ -f "$dest" ] && public=$(wg pubkey < "$dest" 2>/dev/null) && key_format "$public"
+}
+
+# On a fresh router the installation key is the first available identity.
+# Only offer it while it belongs to neither a live interface nor a pending node.
+first_key_free() {
+    local f
+    [ -f "$primary" ] && [ ! -L "$primary" ] &&
+        ! uci -q get network.wg_egress >/dev/null &&
+        ! ip link show wg_egress >/dev/null 2>&1 &&
+        [ ! -e /etc/device-egress/wg-hui/sing-box.json ] || return 1
+    for f in /etc/device-egress/.pending-*-*; do
+        [ -f "$f" ] && cmp -s "$primary" "$f" && return 1
+    done
+    return 0
+}
+
+claim_key() {
+    [ ! -L "$pending" ] || return 1
+    if [ ! -e "$pending" ]; then
+        if [ -f "$reserve" ]; then
+            ensure_key_file "$reserve" && mv "$reserve" "$pending" || return 1
+        elif first_key_free; then
+            cp "$primary" "$pending" || return 1
+        fi
+    fi
+    ensure_key_file "$pending"
 }
 
 prepare_tunnel_key() (
     json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request.'; exit; }
     json_get_vars id revision index
-    pending_identity && [ -f "$subscriptions/$id.json" ] &&
-        ucode "$subscription_tool" check "$subscriptions/$id.json" "$revision" >/dev/null 2>&1 ||
-        { result error 'Refresh the node list and try again.'; exit; }
     umask 077
     lock /var/lock/device-egress.lock || { result error 'Busy.'; exit; }
     trap 'lock -u /var/lock/device-egress.lock' EXIT
-    if [ ! -f "$pending" ]; then
-        tmp=$(mktemp /etc/device-egress/.key.XXXXXX) || { result error 'Storage unavailable.'; exit; }
-        wg genkey > "$tmp" && mv "$tmp" "$pending" ||
-            { rm -f "$tmp"; result error 'Cannot prepare key.'; exit; }
+    if [ "$id" = next ] && [ "$revision" = next ] && [ "$index" = next ]; then
+        pending=$reserve
+        if [ ! -f "$reserve" ] && first_key_free; then pending=$primary; fi
+        ensure_key_file "$pending" || { result error 'Cannot prepare key.'; exit; }
+    else
+        pending_identity && [ -f "$subscriptions/$id.json" ] &&
+            ucode "$subscription_tool" check "$subscriptions/$id.json" "$revision" >/dev/null 2>&1 ||
+            { result error 'Refresh the node list and try again.'; exit; }
+        claim_key || { result error 'Cannot prepare key.'; exit; }
     fi
-    pub=$(wg pubkey < "$pending") && key_format "$pub" || { result error 'Invalid pending key.'; exit; }
+    pub=$(wg pubkey < "$pending") || { result error 'Invalid pending key.'; exit; }
     result ok "$pub"
+)
+
+# Compare under the same lock as claiming the key. A stale browser tab
+# must never change the next reservation or an installed route.
+match_next_key() {
+    key_format "$expected" || return 1
+    candidate=$reserve
+    if [ ! -e "$candidate" ] && first_key_free; then candidate=$primary; fi
+    [ -f "$candidate" ] && [ ! -L "$candidate" ] &&
+        [ "$(wg pubkey < "$candidate")" = "$expected" ]
+}
+
+discard_next_key() (
+    json_load "$(cat)" >/dev/null 2>&1 || { result error 'Invalid request.'; exit; }
+    json_get_vars expected
+    umask 077
+    lock /var/lock/device-egress.lock || { result error 'Busy.'; exit; }
+    tmp=
+    trap '[ -z "$tmp" ] || rm -f "$tmp"; lock -u /var/lock/device-egress.lock' EXIT
+    match_next_key || { result error stale; exit; }
+    tmp=$(mktemp /etc/device-egress/.rotate.XXXXXX) &&
+        wg genkey > "$tmp" && mv "$tmp" "$candidate" ||
+        { result error 'Could not replace the unused key.'; exit; }
+    result ok ''
+)
+
+# Publish a manually added node only after its route key is ready.
+publish_node() (
+    lock /var/lock/device-egress.lock || exit 1
+    trap 'lock -u /var/lock/device-egress.lock' EXIT
+    if [ "$guided" = 1 ]; then match_next_key || exit 2; fi
+    index=0
+    pending_identity || exit 1
+    if [ "$mode" = save ]; then pending="/etc/device-egress/.pending-$id-sub"; fi
+    [ ! -e "$pending" ] && claim_key || exit 1
+    mv "$scratch/new" "$file" && exit 0
+    mv "$pending" "$reserve"
+    exit 1
 )
 
 initialize_local_key() (
@@ -491,13 +576,16 @@ initialize_tunnel() (
     fi
     base=${relay_config%/*}
     pending=
-    if [ "$outlet" != wg_egress ]; then
-        pending_identity && [ -f "$pending" ] &&
-            key_format "$identity" && [ "$(wg pubkey < "$pending")" = "$identity" ] ||
+    if pending_identity && [ -f "$pending" ]; then
+        key_format "$identity" && [ "$(wg pubkey < "$pending")" = "$identity" ] ||
             { result error 'The prepared key changed. Reopen the rule and copy the new public key.'; exit; }
         local_key=$(cat "$pending")
-    else
+    elif [ "$outlet" = wg_egress ] && first_key_free; then
+        pending=
         local_key=$(shared_private_key)
+    else
+        result error 'Refresh the rule and copy the current Local key.'
+        exit
     fi
     own=$(printf '%s\n' "$local_key" | wg pubkey) &&
         key_format "$own" && [ "$own" != "$key" ] ||
@@ -562,6 +650,11 @@ EOF
     fi
     for attempt in 1 2 3 4 5; do
         if relay_listening "$listen_port" && [ "$(wg show "$outlet" peers 2>/dev/null)" = "$key" ]; then
+            if [ "$outlet" = wg_egress ] && [ -n "$pending" ]; then
+                if ! cmp -s "$pending" "$primary"; then
+                    mv "$pending" "$primary" || { result error 'Could not save the primary key.'; exit; }
+                fi
+            fi
             [ -z "$pending" ] || rm -f "$pending"
             changed=0
             created=0
@@ -667,6 +760,19 @@ report_status() {
     json_add_string hp_status "$("$backend" hp-status)"
     json_add_string ruleset_status "$("$backend" ruleset-status)"
     json_add_string next_egress "$(next_egress)"
+    if [ -f "$reserve" ] && [ ! -L "$reserve" ]; then
+        pub=$(wg pubkey < "$reserve") && key_format "$pub" && json_add_string next_key "$pub"
+    elif first_key_free; then
+        pub=$(wg pubkey < "$primary") && key_format "$pub" && json_add_string next_key "$pub"
+    fi
+    json_add_object pending_keys
+    for file in /etc/device-egress/.pending-*-*; do
+        [ -f "$file" ] && [ ! -L "$file" ] || continue
+        ref=${file##*/.pending-}
+        valid_subscription_id "${ref%-*}" && [ -f "$subscriptions/${ref%-*}.json" ] || continue
+        pub=$(wg pubkey < "$file") && key_format "$pub" && json_add_string "$ref" "$pub"
+    done
+    json_close_object
     json_add_array outlets
     while read -r iface table; do
         [ -n "$iface" ] || continue
@@ -1071,6 +1177,58 @@ subscription_schedule() {
     done
 }
 
+# Hold the subscription lock, then the route lock. Resolve ownership against
+# the OLD profile before publishing the replacement. Never match by IP alone.
+publish_edit() (
+    lock /var/lock/device-egress.lock || exit 1
+    applied=
+    rollback_edit() {
+        rc=$?
+        trap - EXIT HUP INT TERM
+        for iface in $applied; do
+            select_outlet "$iface"
+            mv "$scratch/$iface.old" "$relay_config" || rc=3
+            if [ -f "$scratch/$iface.running" ]; then
+                "$relay_service" restart >/dev/null 2>&1 || rc=3
+            fi
+        done
+        rm -f "$scratch"/wg_egress*.new "$scratch"/wg_egress*.running
+        if [ "$rc" != 3 ]; then rm -f "$scratch"/wg_egress*.old; fi
+        lock -u /var/lock/device-egress.lock
+        exit "$rc"
+    }
+    trap rollback_edit EXIT
+    trap 'exit 1' HUP INT TERM
+    affected=$(ucode "$subscription_tool" affected "$subscriptions" "$relay_config" \
+        "$scratch/request" "$scratch/new" "$next_revision" 2>/dev/null) || exit 2
+    for iface in $affected; do
+        select_outlet "$iface" && relay_target >/dev/null || exit 1
+        cp -p "$relay_config" "$scratch/$iface.old" &&
+            ucode "$subscription_tool" apply "$relay_config" "$scratch/new" "$next_revision" "$index" > "$scratch/$iface.new" 2>/dev/null &&
+            /usr/bin/sing-box check -c "$scratch/$iface.new" >/dev/null 2>&1 || exit 1
+        if "$relay_service" status >/dev/null 2>&1; then
+            touch "$scratch/$iface.running" || exit 1
+        fi
+    done
+    for iface in $affected; do
+        select_outlet "$iface"
+        applied="$iface $applied"
+        mv "$scratch/$iface.new" "$relay_config" || exit 1
+        if [ -f "$scratch/$iface.running" ]; then
+            target=$(relay_target) || exit 1
+            "$relay_service" restart >/dev/null 2>&1 || exit 1
+            for attempt in 1 2 3 4 5; do
+                relay_listening "${target%% *}" && break
+                sleep 1
+            done
+            relay_listening "${target%% *}" || exit 1
+        fi
+    done
+    mv "$scratch/new" "$file" || exit 1
+    applied=
+    exit 0
+)
+
 change_subscription() (
     mode=$1
     umask 077
@@ -1086,8 +1244,19 @@ change_subscription() (
         result error '请求格式无效'
         exit
     fi
-    json_get_vars id revision name url
+    json_get_vars id revision name url expected index
     json_cleanup
+    guided=0
+    if [ "$mode" = create-route ]; then
+        guided=1
+        id=
+        key_format "$expected" || { result error stale; exit; }
+        case "$url" in
+            https://*) mode=save ;;
+            hy2://*|hysteria2://*) mode=add-node ;;
+            *) result error invalid-url; exit ;;
+        esac
+    fi
     if [ "$mode" = add-node ] || { [ -z "$id" ] && [ "$mode" = save ]; }; then
         id=$(cat /proc/sys/kernel/random/uuid)
     elif ! valid_subscription_id "$id" || ! [ -f "$subscriptions/$id.json" ]; then
@@ -1100,11 +1269,14 @@ change_subscription() (
     file="$subscriptions/$id.json"
     if [ "$mode" = add-node ]; then
         revision=$(cat /proc/sys/kernel/random/uuid)
-        if ucode "$subscription_tool" add-node "$scratch/request" "$revision" > "$scratch/new" 2>/dev/null &&
-           mv "$scratch/new" "$file"; then
-            result ok ''
-        else
+        if ! ucode "$subscription_tool" add-node "$scratch/request" "$revision" > "$scratch/new" 2>/dev/null; then
             result error 'Enter a name and a valid HY2 node URL with TLS verification enabled.'
+        elif publish_node; then
+            result ok ''
+        elif [ "$?" = 2 ]; then
+            result error stale
+        else
+            result error 'Cannot prepare the Local key. Check storage and WireGuard tools.'
         fi
         exit
     fi
@@ -1113,17 +1285,21 @@ change_subscription() (
         exit
     fi
     if [ "$mode" = remove ]; then
-        if rm "$file"; then rm -f "/tmp/bft-refresh-error-$id"; result ok ''; else result error '无法删除订阅'; fi
+        if rm "$file"; then rm -f "/tmp/bft-refresh-error-$id" /etc/device-egress/.pending-"$id"-*; result ok ''; else result error '无法删除订阅'; fi
         exit
     fi
     if [ "$mode" = edit-node ]; then
         next_revision=$(cat /proc/sys/kernel/random/uuid)
         if ! ucode "$subscription_tool" edit-node "$file" "$scratch/request" "$next_revision" > "$scratch/new" 2>/dev/null; then
             result error '节点参数无效或节点列表已更新'
-        elif mv "$scratch/new" "$file"; then
+        elif publish_edit; then
             result ok ''
         else
-            result error '无法保存订阅节点'
+            case "$?" in
+                2) result error '节点关联不唯一或已变更，请检查重复节点' ;;
+                3) result error '转发配置回退失败，请检查线路' ;;
+                *) result error '无法保存订阅节点' ;;
+            esac
         fi
         exit
     fi
@@ -1146,6 +1322,20 @@ change_subscription() (
             result error '无法保存订阅设置'
             exit
         fi
+        if [ "$guided" = 1 ]; then
+            if publish_node; then
+                json_init
+                json_add_string result ok
+                json_add_string id "$id"
+                json_add_string revision "$revision"
+                json_dump
+            elif [ "$?" = 2 ]; then
+                result error stale
+            else
+                result error 'Could not save the subscription.'
+            fi
+            exit
+        fi
     elif ! reason=$(fetch_subscription); then
         date +%s > "/tmp/bft-refresh-error-$id"
         result error "download:$reason"
@@ -1159,7 +1349,7 @@ change_subscription() (
 )
 
 case "${1:-}:${2:-}" in
-    list:) printf '%s\n' '{"status":{},"rulesetStatus":{},"setHPGuard":{"state":"String"},"beginRulesetUpload":{},"appendRulesetUpload":{"token":"String","kind":"String","offset":"String","data":"String"},"commitRulesetUpload":{"token":"String"},"cancelRulesetUpload":{"token":"String"},"initializeLocalKey":{},"addNode":{"name":"String","url":"String"},"prepareTunnelKey":{"id":"String","revision":"String","index":"String"},"initializeTunnel":{"identity":"String","id":"String","revision":"String","index":"String","key":"String","address":"String","port":"String","tunnel":"String","outlet":"String"},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"url":"String","id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"switchNode":{"id":"String","revision":"String","index":"String","outlet":"String","owner":"String","tunnel":"String","current":"String","key":"String","address":"String","port":"String","previous":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String","outlet":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setRoutingMode":{"ip":"String","mode":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setTunnelAddress":{"outlet":"String","current":"String","tunnel":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String","outlet":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
+    list:) printf '%s\n' '{"status":{},"rulesetStatus":{},"setHPGuard":{"state":"String"},"beginRulesetUpload":{},"appendRulesetUpload":{"token":"String","kind":"String","offset":"String","data":"String"},"commitRulesetUpload":{"token":"String"},"cancelRulesetUpload":{"token":"String"},"initializeLocalKey":{},"createRoute":{"name":"String","url":"String","expected":"String"},"discardNextKey":{"expected":"String"},"addNode":{"name":"String","url":"String"},"prepareTunnelKey":{"id":"String","revision":"String","index":"String"},"initializeTunnel":{"identity":"String","id":"String","revision":"String","index":"String","key":"String","address":"String","port":"String","tunnel":"String","outlet":"String"},"subscriptions":{},"subscriptionSettings":{},"updateOptions":{},"saveUpdateOptions":{"auto":"String","hour":"String","via":"String","proxy":"String","userAgent":"String"},"nodeSettings":{"id":"String","revision":"String","index":"String"},"editSubscriptionNode":{"url":"String","id":"String","revision":"String","index":"String","label":"String","server":"String","port":"String","password":"String","sni":"String","obfs":"String","obfsPassword":"String"},"saveSubscription":{"id":"String","revision":"String","name":"String","url":"String"},"refreshSubscription":{"id":"String","revision":"String"},"removeSubscription":{"id":"String","revision":"String"},"switchNode":{"id":"String","revision":"String","index":"String","outlet":"String","owner":"String","tunnel":"String","current":"String","key":"String","address":"String","port":"String","previous":"String"},"useSubscriptionNode":{"id":"String","revision":"String","index":"String","outlet":"String"},"bind":{"ip":"String","mac":"String","dns":"String","outlet":"String","current":"String"},"unbind":{"ip":"String"},"setRoutingMode":{"ip":"String","mode":"String"},"setPeerKey":{"outlet":"String","current":"String","key":"String"},"setTunnelAddress":{"outlet":"String","current":"String","tunnel":"String"},"setRelayTarget":{"current":"String","address":"String","port":"String","outlet":"String"},"rotateLocalKey":{"outlet":"String","current":"String"}}' ;;
     call:status) report_status ;;
     schedule:) subscription_schedule ;;
     call:updateOptions) update_options ;;
@@ -1193,6 +1383,8 @@ case "${1:-}:${2:-}" in
     call:setRelayTarget) update_relay target ;;
     call:setTunnelAddress) set_tunnel_address ;;
     call:rotateLocalKey) rotate_local_key ;;
+    call:createRoute) change_subscription create-route ;;
+    call:discardNextKey) discard_next_key ;;
     call:addNode) change_subscription add-node ;;
     call:prepareTunnelKey) prepare_tunnel_key ;;
     call:initializeTunnel) initialize_tunnel ;;

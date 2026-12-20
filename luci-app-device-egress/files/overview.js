@@ -2,10 +2,13 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v51 as widgets';
+'require view.device-egress.widgets-v54 as widgets';
 
 const tr = widgets.tr;
 
+const createRoute = rpc.declare({ object: 'luci.device-egress', method: 'createRoute', params: ['name', 'url', 'expected'], reject: true });
+const discardNextKey = rpc.declare({ object: 'luci.device-egress', method: 'discardNextKey', params: ['expected'], reject: true });
+const fetchRoute = rpc.declare({ object: 'luci.device-egress', method: 'refreshSubscription', params: ['id', 'revision'], reject: true });
 const readStatus = rpc.declare({ object: 'luci.device-egress', method: 'status', reject: true });
 const readSubscriptions = rpc.declare({
 	object: 'luci.device-egress',
@@ -135,42 +138,18 @@ return baseclass.extend({
 				button.disabled = false;
 			}
 		};
-		const copyText = async (button, value) => {
-			if (!value || !button.isConnected) throw new Error('Missing copy source');
-			try {
-				if (navigator.clipboard?.writeText) {
-					await navigator.clipboard.writeText(value);
-					return;
-				}
-			} catch (_) { /* Some browsers restrict clipboard permissions. */ }
-			if (!button.isConnected) throw new Error('Closed dialog');
-			// showModal makes controls outside the active dialog inert.
-			const root = button.closest('dialog[open]') || document.body;
-			const input = document.createElement('textarea');
-			input.value = value;
-			input.readOnly = true;
-			input.tabIndex = -1;
-			input.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none';
-			root.append(input);
-			try {
-				input.focus({ preventScroll: true });
-				input.select();
-				input.setSelectionRange(0, value.length);
-				if (document.activeElement !== input || !document.execCommand('copy')) throw new Error('Copy denied');
-			} finally {
-				input.remove();
-				button.focus({ preventScroll: true });
-			}
-		};
-		const renderKeys = (outlet, writable) => {
+		const copyText = widgets.copyText;
+		const renderKeys = (outlet, writable, afterCopy) => {
 			const value = outlet.public_key;
-			const key = E('span', { class: 'bft-key-mask' }, [value ?
-				tr('Public key hidden', '公钥已隐藏') : tr('Public key unavailable', '尚未配置公钥')]);
+			const key = E('span', { class: 'bft-key-mask' }, [
+				value ? tr('Public key hidden', '公钥已隐藏') : tr('Public key unavailable', '尚未配置公钥')
+			]);
 			const copy = E('button', {
 				type: 'button', class: 'bft-button bft-button-kind', disabled: !outlet.public_key || null,
 				click: async () => {
 					try {
 						await copyText(copy, value);
+						afterCopy?.();
 						copy.textContent = tr("Copied", "已复制");
 						window.setTimeout(() => { copy.textContent = tr('Copy', '复制'); }, 1500);
 					}
@@ -278,6 +257,91 @@ return baseclass.extend({
 					}
 				}
 			}, [ip]);
+			const setupNextRoute = () => {
+				const expected = data.next_key;
+				const name = E('input', { class: 'bft-input', maxlength: 120, required: true, autocomplete: 'off' });
+				const url = E('input', { class: 'bft-input', type: 'password', maxlength: 4096, required: true,
+					autocomplete: 'new-password', spellcheck: 'false' });
+				const error = E('p', { role: 'alert', class: 'bft-alert warning', hidden: true });
+				const caption = tr('Confirm', '确认');
+				const submit = E('button', { type: 'submit', class: 'bft-button bft-button-kind-positive' }, [caption]);
+				let working = false;
+				const finish = async (message, level) => {
+					close();
+					widgets.notify(message, level);
+					try { await refresh(); } catch (_) {
+						widgets.notify(tr('Reload to see the changes.', '请刷新页面查看变更。'), 'warning');
+					}
+				};
+				const perform = async discard => {
+					if (working) return;
+					working = true;
+					try {
+						if (discard && !await widgets.confirmAction(tr('Discard this route?', '放弃新建线路？'),
+							tr('The unused Local key will be replaced. If you pasted it into Relay or Exit, replace it there too. Existing routes are unchanged.',
+								'确认关闭将轮换这把预留公钥。若已粘贴到 Relay 或 Exit，需要重新复制替换。已有线路不受影响。'),
+							tr('Close and rotate', '关闭并轮换'))) return;
+						const label = name.value.trim(), link = url.value.trim();
+						if (!discard && (!label || !/^(https|hy2|hysteria2):\/\/\S+$/.test(link))) {
+							error.textContent = tr('Enter a name and an HTTPS subscription or HY2 URL.', '请填写名称和 HTTPS 订阅链接或 HY2 节点 URL。');
+							error.hidden = false;
+							return;
+						}
+						error.hidden = true;
+						submit.disabled = name.disabled = url.disabled = true;
+						submit.textContent = discard ? tr('Rotating…','正在轮换…') : tr('Saving…','正在保存…');
+						const saved = await (discard ? discardNextKey(expected) : createRoute(label, link, expected));
+						if (saved.message === 'stale')
+							return finish(tr('The key changed. Copy the current key and try again.', '公钥已变更，请重新复制当前公钥。'), 'warning');
+						if (saved.result !== 'ok') {
+							error.textContent = discard ? tr('Key rotation failed. Try again.', '轮换失败，请重试。') :
+								tr('Could not save. Check the URL, TLS settings and router storage.', '保存失败，请检查链接、TLS 设置和路由器存储。');
+							error.hidden = false;
+							return;
+						}
+						if (discard) return finish(tr('Unused key replaced.', '预留公钥已轮换。'), 'info');
+						if (saved.id) {
+							submit.textContent = tr('Fetching nodes…','正在拉取节点…');
+							const fetched = await fetchRoute(saved.id, saved.revision).catch(() => null);
+							if (fetched?.result !== 'ok') return finish(tr(
+								'Subscription and key saved. No nodes available yet. Refresh the subscription later.',
+								'订阅和公钥已保存，暂时没有可用节点。请稍后在订阅页刷新。'), 'warning');
+						}
+						return finish(tr('Saved. Add a device rule to start the route.', '已保存并关联公钥。请添加设备规则启用线路。'), 'info');
+					} catch (_) {
+						error.textContent = tr('The router did not confirm the change. Check the connection.', '路由器未确认操作，请检查连接。');
+						error.hidden = false;
+					} finally {
+						working = false;
+						submit.disabled = name.disabled = url.disabled = false;
+						submit.textContent = caption;
+					}
+				};
+				const dismiss = () => perform(true);
+				const form = E('form', { submit: e => { e.preventDefault(); void perform(false); } }, [
+					E('p', { class: 'bft-hint' }, [tr('Local key copied. Copy the device IPv4 /32 to the peer on Relay or Exit, then paste the link below.',
+						'已复制 Local 公钥。请先粘贴到 Relay 或 Exit 的 Peer，再复制设备 IPv4 /32。创建线路后在下方填写链接。')]),
+					E('h5', { class: 'bft-editor-section' }, [tr('Unbound devices', '未绑定线路的设备')]),
+					E('div', { class: 'bft-route-devices' }, available.length ? available.map(device =>
+						E('div', {}, [E('span', {}, [device.name && device.name !== '*' ? device.name : device.mac]),
+							E('code', {}, [device.ip + '/32']), E('button', { type: 'button', class: 'bft-button',
+								click: async e => {
+									const b = e.currentTarget;
+									try {
+										await copyText(b, device.ip + '/32');
+										b.textContent = tr('Copied','已复制');
+										setTimeout(() => { b.textContent = tr('Copy IP','复制 IP'); }, 1500);
+									} catch (_) { b.textContent = tr('Copy failed','复制失败'); }
+								}
+							}, [tr('Copy IP','复制 IP')])])) : [tr('No unbound devices. You can still save a route.', '没有未绑定的设备，仍可保存线路。')]),
+					E('div', { class: 'bft-fields bft-single' }, [
+						E('label', { class: 'bft-field' }, [E('span', {}, [tr('Node name','节点名称')]), name]),
+						E('label', { class: 'bft-field' }, [E('span', {}, [tr('Subscription or HY2 URL','订阅链接或 HY2 节点 URL')]), url])
+					]), error,
+					E('div', { class: 'bft-actions' }, [E('button', { type: 'button', class: 'bft-button', click: dismiss }, [tr('Cancel', '取消')]), submit])
+				]);
+				const close = widgets.open(tr('Set up the next route', '配置下一条线路'), [form], { onDismiss: dismiss, focus: name });
+			};
 			const nodes = libraryNodes();
 			const identity = outlets.find(item => item.interface === 'wg_egress');
 			const nextEgress = outlets.some(item => item.relay || item.up || item.persistent) ? data.next_egress : identity?.interface;
@@ -381,7 +445,7 @@ return baseclass.extend({
 					labels.set(label, (labels.get(label) || 0) + 1);
 				const outlet = E('select', { class: 'bft-input', disabled: !choices.length || null }, [
 					E('option', { value: '', disabled: true, hidden: true }, [tr('Choose a node', '请选择节点')]),
-					...choices.map((choice, index) => E('option', { value: choice.key }, [
+					...choices.map((choice, index) => E('option', { value: choice.key, hidden: !choice.node || null, disabled: !choice.node || null }, [
 						choice.label + (labels.get(choice.label) > 1 ? ' · #' + (index + 1) : '')
 					]))
 				]);
@@ -419,9 +483,7 @@ return baseclass.extend({
 					dom.content(identityBox, [E('small', { role: 'status' }, [tr('Preparing Local key…', '正在准备线路公钥…')])]);
 					try {
 						const node = choice.node;
-						const response = choice.outlet.interface === 'wg_egress'
-							? { result: 'ok', message: identity.public_key }
-							: await prepareTunnelKey(node.id, node.revision, String(node.index));
+						const response = await prepareTunnelKey(node.id, node.revision, String(node.index));
 						if (ticket !== generation || choice !== selected()) return;
 						if (response.result !== 'ok' || !response.message) throw new Error(response.message);
 						draft.identity = response.message;
@@ -536,10 +598,10 @@ return baseclass.extend({
 					}
 					if (conflict && !reuse) {
 						showError(tr(
-							'Tunnel IPv4 ' + draft.tunnel + ' is already used by ' + conflict.interface +
+							'Tunnel IPv4 ' + draft.tunnel + ' is already used by ' + bindingName(conflict.interface) +
 							'. For a separate tunnel, assign a different IPv4 on its Exit peer and enter it here.',
-							'隧道 IPv4 ' + draft.tunnel + ' 已被 ' + conflict.interface +
-							' 占用。独立隧道需要在对应落地 Peer 分配不同的 IPv4，再填入本表单。'
+							'隧道 IPv4 ' + draft.tunnel + ' 已被 ' + bindingName(conflict.interface) +
+							' 占用。请在新 Exit 的 Peer 中修改分配的隧道 IPv4，保存后重新复制 BFT Local 配置。'
 						));
 						exitSetup.focus();
 						return;
@@ -719,13 +781,38 @@ return baseclass.extend({
 						E('button', { type: 'button', class: 'bft-button bft-button-kind', click: () => { guideHidden = true; renderIntoBody(data); } }, [tr('Dismiss','收起')])
 					])] : []),
 					E('h3', {}, [tr("Local public keys", "Local 公钥")]),
-					...outlets.filter(item => item.public_key).flatMap(item => [
-						E('strong', {}, [item.relay ? bindingName(item.interface) + ' · ' + item.tunnel_ipv4 : tr('Default', '默认')]),
+					...(data.next_key ? [
+						renderKeys({ public_key: data.next_key, keyLabel: tr('Next route · Local public key', '下一条线路 · Local 公钥') }, false, writable ? setupNextRoute : null),
+						E('p', { class: 'bft-hint' }, [tr(
+							'Copy this key to the peer on Relay or Exit first. The next manual node or newly prepared route will use it.',
+							'先把公钥复制到 Relay 本机 Exit 或独立 Exit 的 Peer。下一个手动新增的节点或主动准备公钥的线路将使用它。')])
+					] : writable && nextEgress && identity?.public_key ? [
+						E('button', { type: 'button', class: 'bft-button bft-button-kind',
+							click: event => run(event.currentTarget, () => prepareTunnelKey('next', 'next', 'next'))
+						}, [tr('Prepare next route key', '提前生成下一条线路公钥')])
+					] : []),
+					...outlets.filter(item => item.public_key && (item.relay || item.persistent || item.up)).flatMap(item => [
+						E('strong', { style: 'display:block;margin-top:14px' }, [item.relay ? bindingName(item.interface) + ' · ' + item.tunnel_ipv4 : tr('Default', '默认')]),
 						...(outlets.some(other => other !== item && other.public_key === item.public_key) ?
 							[E('small', { class: 'bft-hint' }, [tr('Legacy shared key. Rotate only when ready to update this Exit peer.',
 								'旧线路共用公钥。轮换后需同步更新本线路的 Exit Peer。')])] : []),
 						renderKeys(item, writable)
 					]),
+					...(library.subscriptions || []).flatMap(source => {
+						const key = data.pending_keys?.[source.id + '-sub'];
+						return key ? [renderKeys({ public_key: key, keyLabel: source.name + tr(' · Reserved for first route', ' · 订阅首条线路预留') }, false)] : [];
+					}),
+					...nodes.flatMap(node => {
+						if (data.pending_keys?.[node.id + '-sub']) return [];
+						const value = data.pending_keys?.[node.id + '-' + node.index];
+						if (node.outlets?.length) return [];
+						if (!value) return writable && nextEgress ? [
+							E('button', { type: 'button', class: 'bft-button bft-button-kind',
+								click: event => run(event.currentTarget, () => prepareTunnelKey(node.id, node.revision, String(node.index)))
+							}, [tr('Prepare key for ', '生成线路公钥 · ') + nodeName(node)])
+						] : [];
+						return [renderKeys({ public_key: value, keyLabel: nodeName(node) + tr(' · Pending', ' · 待绑定') }, false)];
+					}),
 					...(!outlets.some(item => item.interface === 'wg_egress' && item.public_key) ? [
 						E('p', {}, [tr("Initialize the local WireGuard key first. The private key stays on the router.", "首次使用时，先初始化本机 WireGuard 密钥。私钥保存在路由器上。")]),
 						...(writable ? [E('button', { type: 'button', class: 'bft-button bft-button-kind',

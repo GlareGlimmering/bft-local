@@ -197,3 +197,8 @@ html[data-bft-theme=dark] .bft-ui .bft-health.warn { color:#ffbf77 }
 	.bft-ui .bft-device-picker > button.bft-button { min-height:44px; }
 }
 .bft-ui .bft-fields > .bft-key-panel { grid-column: 1 / -1; min-width: 0; }
+
+.bft-ui .bft-route-devices { max-height: min(26vh, 220px); overflow: auto; margin-bottom: 16px; }
+.bft-ui .bft-route-devices > div { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding: 8px 0; border-bottom: 1px solid var(--line); }
+.bft-ui .bft-route-devices span { flex: 1 1 110px; overflow-wrap: anywhere; }
+.bft-ui .bft-route-devices code { font-variant-numeric: tabular-nums; user-select: all; }

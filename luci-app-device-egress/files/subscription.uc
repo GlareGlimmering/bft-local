@@ -194,9 +194,9 @@ if (command == 'manual') {
 } else if (command == 'check') {
     if (json(readfile(ARGV[1])).revision != ARGV[2])
         exit(1);
-} else if (command == 'list' || command == 'settings') {
+} else if (command == 'list' || command == 'affected' || command == 'settings') {
     let outbound = null;
-    if (command == 'list') {
+    if (command != 'settings') {
         const config = readfile(ARGV[2]);
         try { outbound = config ? relayOutbound(json(config)) : null; }
         catch (error) {}
@@ -204,7 +204,7 @@ if (command == 'manual') {
     const outbounds = {};
     if (outbound)
         outbounds.wg_egress = outbound;
-    if (command == 'list') {
+    if (command != 'settings') {
         for (let slot = 2; slot <= 9; slot++) {
             try {
                 const data = readfile(sprintf('/etc/device-egress/wg-hui%d/sing-box.json', slot));
@@ -231,6 +231,25 @@ if (command == 'manual') {
         else
             entry.nodes = map(subscription.nodes, (node) => ({ label: node.label, endpoint: nodeEndpoint(node.server, node.port), active: !!matches(node, outbound), outlets: filter(keys(outbounds), name => matches(node, outbounds[name])) }));
         push(subscriptions, entry);
+    }
+    if (command == 'affected') {
+        const request = json(readfile(ARGV[3]));
+        const source = filter(subscriptions, item => item.id == request.id)[0];
+        const current = source?.nodes?.[int(request.index)];
+        if (!current || source.revision != request.revision)
+            die('Stale node');
+        const replacement = selected(json(readfile(ARGV[4])), ARGV[5], request.index);
+        for (let name in current.outlets) {
+            if (matches(replacement, outbounds[name]))
+                continue;
+            // Two identical profiles cannot be distinguished by their server or password.
+            for (let item in subscriptions)
+                for (let other in item.nodes)
+                    if (other != current && index(other.outlets, name) >= 0)
+                        die('Ambiguous egress');
+            printf('%s\n', name);
+        }
+        exit(0);
     }
     const endpoints = {};
     for (let name in keys(outbounds)) {

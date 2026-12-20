@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v51 as widgets';
+'require view.device-egress.widgets-v54 as widgets';
 
 const tr = widgets.tr;
 
@@ -47,6 +47,8 @@ function alert(message, level) {
 }
 
 const subscriptionErrors = {
+	'节点关联不唯一或已变更，请检查重复节点': 'The node changed or matches multiple entries. Check for duplicates.',
+	'转发配置回退失败，请检查线路': 'Could not restore the forwarding configuration. Check this route.',
 	'请求格式无效': 'Invalid request.',
 	'更新选项无效': 'Invalid update settings.',
 	'请选择有效的更新时间': 'Choose a valid update time.',
@@ -255,8 +257,8 @@ return baseclass.extend({
 								tr('Check the HY2 link and TLS verification. The original node was kept.', '请检查 HY2 链接及 TLS 验证设置。已保留原节点。') : downloadError(result.message));
 					}, [E('p', { class: 'bft-hint' }, [help]),
 						...(node.outlets?.length ? [E('p', { class: 'bft-hint' }, [
-							tr('Existing bindings stay unchanged. Select this node again in Device bindings to switch.',
-								'现有绑定保持不变。请在设备绑定中重新选择此节点以切换线路。')])] : [])]);
+							tr('Bound routes will reconnect using the new link. Device bindings and keys stay the same.',
+								'覆盖后关联线路将使用新链接重连，设备绑定和公钥保持不变。')])] : [])]);
 			};
 			const optionsForm = () => {
 				const auto = E('input', { type: 'checkbox' });
@@ -325,7 +327,7 @@ return baseclass.extend({
 					[tr('Obfuscation', '混淆'), obfs], [tr('Obfuscation password', '混淆密码'), obfsPassword]
 				], tr('Save node', '保存节点'), () => requireOK(saveNode(source.id, source.revision, String(index),
 					label.value.trim(), server.value.trim(), port.value, password.value, sni.value.trim(), obfs.value, obfsPassword.value)),
-					[E('p', { class: 'bft-hint' }, [tr('Saving updates the node list. Select the node to apply it to the running route.', '保存后更新节点列表，选用节点时才应用到运行线路。')])]);
+					[E('p', { class: 'bft-hint' }, [tr('Saving updates all routes using this node. Connection changes trigger a reconnect.', '保存后同步更新使用此节点的线路。连接参数改变时，相关线路会重连。')])]);
 				const obfsRow = obfsPassword.closest('label');
 				obfsRow.hidden = !obfs.value;
 				obfs.addEventListener('change', () => { obfsRow.hidden = !obfs.value; });
@@ -348,14 +350,23 @@ return baseclass.extend({
 			const nodeGroups = groups.filter(source => source.nodes.length);
 			const renderNode = (source, node, index) => {
 				const active = !!node.outlets?.length;
+				const pub = active ? status.outlets?.find(item => item.interface === node.outlets[0])?.public_key :
+					status.pending_keys?.[source.id + '-' + index];
 				return E('li', { class: 'bft-node-row' }, [
 					E('div', { class: 'bft-node-heading' }, [
 						E('strong', { class: 'bft-node-name' }, [node.label]),
-						...(node.endpoint ? [E('span', { class: 'bft-node-endpoint' }, [node.endpoint])] : [])
+						...(node.endpoint ? [E('span', { class: 'bft-node-endpoint' }, [node.endpoint])] : []),
+						...(pub && !active ? [E('span', { class: 'bft-key-mask' }, [tr('Public key hidden', '公钥已隐藏')])] : [])
 					]),
 					E('span', { class: 'bft-node-status' + (active ? ' bft-node-active' : '') },
 						[active ? tr('In use · ', '已选用 · ') + (status.bindings || []).filter(b => node.outlets.includes(b.interface)).length + tr(' devices', ' 台设备') : tr('Available', '可选用')]),
 					...(settings ? [E('div', { class: 'bft-node-actions' }, [
+						...(pub ? [button(tr('Copy Local key', '复制 Local 公钥'), async event => {
+							try {
+								await widgets.copyText(event.currentTarget, pub);
+								widgets.notify(tr('Local public key copied.', '已复制 Local 公钥。'), 'info');
+							} catch (_) { widgets.notify(tr('Could not copy the public key.', '无法复制公钥。'), 'warning'); }
+						}, 'edit')] : []),
 						button(tr('Edit', '编辑'), () => editNode(source, index), 'edit'),
 						...(source.manual ? [
 							button(tr('Delete', '删除'), () => remove({ ...source, name: node.label }), 'negative'),

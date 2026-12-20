@@ -1,16 +1,16 @@
 'use strict';
 'require view';
-'require view.device-egress.widgets-v51 as widgets';
-'require view.device-egress.overview-v51 as overview';
-'require view.device-egress.subscriptions-v51 as subscriptions';
-'require view.device-egress.rulesets-v51 as rulesets';
+'require view.device-egress.widgets-v54 as widgets';
+'require view.device-egress.overview-v54 as overview';
+'require view.device-egress.subscriptions-v54 as subscriptions';
+'require view.device-egress.rulesets-v54 as rulesets';
 
 const pages = { overview, subscriptions, rulesets };
 const tr = widgets.tr;
 
 return view.extend({
 	async load() {
-		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v51.css') });
+		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v54.css') });
 		this.style = css;
 		await new Promise((resolve, reject) => {
 			css.onload = resolve;
@@ -83,7 +83,7 @@ return view.extend({
 		onLocationChange();
 
 		return E('div', { class: 'bft-main bft-ui bft-page' }, [
-			E('div', { class: 'bft-toasts' }), brand, content, E("small", { class: "bft-version" }, ["BFT Local · 2.0.1-1"])
+			E('div', { class: 'bft-toasts' }), brand, content, E("small", { class: "bft-version" }, ["BFT Local · 2.0.2-1"])
 		]);
 	},
 

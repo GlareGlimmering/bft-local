@@ -104,14 +104,15 @@ function open(title, children, options = {}) {
 		if (origin?.isConnected) origin.focus({ preventScroll: true });
 		options.onClose?.();
 	};
+	const requestClose = () => options.onDismiss ? options.onDismiss() : close();
 	const dismiss = E('button', {
-		type: 'button', class: 'bft-x', 'aria-label': tr('Close', '关闭'), click: close
+		type: 'button', class: 'bft-x', 'aria-label': tr('Close', '关闭'), click: requestClose
 	}, ['×']);
 	const dialog = E('dialog', { class: 'bft-ui bft-dialog', 'aria-labelledby': id }, [
 		E('div', { class: 'bft-dialog-title' }, [E('h3', { id }, [title]), dismiss]),
 		E('div', { class: 'bft-dialog-body' }, children)
 	]);
-	dialog.addEventListener('cancel', event => { event.preventDefault(); close(); });
+	dialog.addEventListener('cancel', event => { event.preventDefault(); requestClose(); });
 	dialog.addEventListener('close', () => {
 		if (dialogs.delete(dialog)) {
 			dialog.remove();
@@ -127,7 +128,7 @@ function open(title, children, options = {}) {
 	dialog.addEventListener('pointerdown', event => { outside = backdrop(event); });
 	dialog.addEventListener('pointercancel', () => { outside = false; });
 	dialog.addEventListener('click', event => {
-		if (outside && backdrop(event)) close();
+		if (outside && backdrop(event)) requestClose();
 		outside = false;
 	});
 	document.body.append(dialog);
@@ -160,8 +161,36 @@ function notify(message, level = 'info') {
 	if (level === 'info') setTimeout(() => notice.remove(), 4200);
 }
 
+const copyText = async (button, value) => {
+	if (!value || !button.isConnected) throw new Error('Missing copy source');
+	try {
+		if (navigator.clipboard?.writeText) {
+			await navigator.clipboard.writeText(value);
+			return;
+		}
+	} catch (_) { /* Some browsers restrict clipboard permissions. */ }
+	if (!button.isConnected) throw new Error('Closed dialog');
+	// showModal makes controls outside the active dialog inert.
+	const root = button.closest('dialog[open]') || document.body;
+	const input = document.createElement('textarea');
+	input.value = value;
+	input.readOnly = true;
+	input.tabIndex = -1;
+	input.style.cssText = 'position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;pointer-events:none';
+	root.append(input);
+	try {
+		input.focus({ preventScroll: true });
+		input.select();
+		input.setSelectionRange(0, value.length);
+		if (document.activeElement !== input || !document.execCommand('copy')) throw new Error('Copy denied');
+	} finally {
+		input.remove();
+		button.focus({ preventScroll: true });
+	}
+};
+
 return baseclass.extend({
-	open, confirmAction, notify, tr, brand,
+	copyText, open, confirmAction, notify, tr, brand,
 	watchTheme() {
 		updateTheme();
 		systemTheme.addEventListener('change', updateTheme);

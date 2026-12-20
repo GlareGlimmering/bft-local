@@ -16,7 +16,7 @@
     "order": 10,
     "action": {
       "type": "view",
-      "path": "device-egress/panel-v51"
+      "path": "device-egress/panel-v54"
     }
   },
   "admin/services/device-egress/subscriptions": {
@@ -24,7 +24,7 @@
     "order": 20,
     "action": {
       "type": "view",
-      "path": "device-egress/panel-v51"
+      "path": "device-egress/panel-v54"
     }
   },
   "admin/services/device-egress/rulesets": {
@@ -32,7 +32,7 @@
     "order": 30,
     "action": {
       "type": "view",
-      "path": "device-egress/panel-v51"
+      "path": "device-egress/panel-v54"
     }
   }
 }
