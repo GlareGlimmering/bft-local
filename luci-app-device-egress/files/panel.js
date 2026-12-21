@@ -1,11 +1,11 @@
 'use strict';
 'require view';
 'require rpc';
-'require view.device-egress.widgets-v56 as widgets';
-'require view.device-egress.overview-v56 as overview';
-'require view.device-egress.subscriptions-v56 as subscriptions';
-'require view.device-egress.rulesets-v56 as rulesets';
-'require view.device-egress.access-v56 as access';
+'require view.device-egress.widgets-v57 as widgets';
+'require view.device-egress.overview-v57 as overview';
+'require view.device-egress.subscriptions-v57 as subscriptions';
+'require view.device-egress.rulesets-v57 as rulesets';
+'require view.device-egress.access-v57 as access';
 
 const check = rpc.declare({ object: 'luci.device-egress', method: 'preflight', reject: true });
 const pages = { overview, subscriptions, rulesets, access };
@@ -13,7 +13,7 @@ const tr = widgets.tr;
 
 return view.extend({
 	async load() {
-		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v56.css') });
+		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v57.css') });
 		this.style = css;
 		await new Promise((resolve, reject) => {
 			css.onload = resolve;
@@ -27,6 +27,7 @@ return view.extend({
 
 	render() {
 		const asset = name => L.resource('view/device-egress/' + name);
+		const version = E('small', { class: 'bft-version' }, ['BFT Local']);
 		const brand = widgets.brand('BFT Local', '');
 		const content = E('div', { class: 'bft-page-content' }, [E('p', { role: 'status' }, [tr('Loading…', '正在加载…')])]);
 		const links = [...brand.querySelectorAll('nav a')];
@@ -42,6 +43,7 @@ return view.extend({
 			try {
 				const env = await check();
                 if (attempt !== revision) return;
+                if (env.version) version.textContent = 'BFT Local · ' + env.version;
                 if (env.offload) {
                     content.replaceChildren(E('section', { class: 'bft-card bft-rulesets' }, [
                         E('h3', {}, [tr('Disable flow offloading first', '请先关闭流量分载')]),
@@ -97,7 +99,7 @@ return view.extend({
 		onLocationChange();
 
 		return E('div', { class: 'bft-main bft-ui bft-page' }, [
-			E('div', { class: 'bft-toasts' }), brand, content, E("small", { class: "bft-version" }, ["BFT Local · 2.1.0-rc.1"])
+			E('div', { class: 'bft-toasts' }), brand, content, version
 		]);
 	},
 

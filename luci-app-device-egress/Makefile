@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-device-egress
-PKG_VERSION:=2.2.0
+PKG_VERSION:=2.2.1
 PKG_RELEASE:=1
 
 include $(INCLUDE_DIR)/package.mk
@@ -12,7 +12,7 @@ define Package/luci-app-device-egress
   SUBMENU:=3. Applications
   TITLE:=BFT Local LuCI interface
   DEPENDS:=+device-egress +luci-base +rpcd +jshn +ucode +ucode-mod-fs +ucode-mod-digest +curl +ca-bundle +sing-box
-  EXTRA_DEPENDS:=device-egress (>= 0.1.0-17)
+  EXTRA_DEPENDS:=device-egress (>= 0.1.0-18)
   PKGARCH:=all
 endef
 
@@ -22,7 +22,7 @@ define Package/bftexit
   SUBMENU:=3. Applications
   TITLE:=BFT Local for ImmortalWrt
   DEPENDS:=+luci-app-device-egress
-  EXTRA_DEPENDS:=luci-app-device-egress (>= 2.2.0-1)
+  EXTRA_DEPENDS:=luci-app-device-egress (>= 2.2.1-1)
   PKGARCH:=all
 endef
 
@@ -51,13 +51,13 @@ define Package/luci-app-device-egress/install
 	$(INSTALL_DATA) ./files/subscription.uc $(1)/usr/libexec/device-egress-subscription.uc
 	$(INSTALL_DATA) ./files/acl.json $(1)/usr/share/rpcd/acl.d/luci-app-device-egress.json
 	$(INSTALL_DATA) ./files/menu.json $(1)/usr/share/luci/menu.d/luci-app-device-egress.json
-	$(INSTALL_DATA) ./files/panel.js $(1)/www/luci-static/resources/view/device-egress/panel-v56.js
-	$(INSTALL_DATA) ./files/overview.js $(1)/www/luci-static/resources/view/device-egress/overview-v56.js
-	$(INSTALL_DATA) ./files/subscriptions.js $(1)/www/luci-static/resources/view/device-egress/subscriptions-v56.js
-	$(INSTALL_DATA) ./files/rulesets.js $(1)/www/luci-static/resources/view/device-egress/rulesets-v56.js
-	$(INSTALL_DATA) ./files/access.js $(1)/www/luci-static/resources/view/device-egress/access-v56.js
-	$(INSTALL_DATA) ./files/editor.css $(1)/www/luci-static/resources/view/device-egress/editor-v56.css
-	$(INSTALL_DATA) ./files/widgets.js $(1)/www/luci-static/resources/view/device-egress/widgets-v56.js
+	$(INSTALL_DATA) ./files/panel.js $(1)/www/luci-static/resources/view/device-egress/panel-v57.js
+	$(INSTALL_DATA) ./files/overview.js $(1)/www/luci-static/resources/view/device-egress/overview-v57.js
+	$(INSTALL_DATA) ./files/subscriptions.js $(1)/www/luci-static/resources/view/device-egress/subscriptions-v57.js
+	$(INSTALL_DATA) ./files/rulesets.js $(1)/www/luci-static/resources/view/device-egress/rulesets-v57.js
+	$(INSTALL_DATA) ./files/access.js $(1)/www/luci-static/resources/view/device-egress/access-v57.js
+	$(INSTALL_DATA) ./files/editor.css $(1)/www/luci-static/resources/view/device-egress/editor-v57.css
+	$(INSTALL_DATA) ./files/widgets.js $(1)/www/luci-static/resources/view/device-egress/widgets-v57.js
 	$(INSTALL_DATA) ./files/logo.svg ./files/favicon.svg $(1)/www/luci-static/resources/view/device-egress/
 endef
 

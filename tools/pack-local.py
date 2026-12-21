@@ -100,16 +100,16 @@ sha256sum -c <<'SUMS'
 
 opkg install ''' + ' '.join(f'./{name}' for name,_,_ in assets) + '''
 for asset in panel access widgets overview subscriptions rulesets; do
-    test -s "/www/luci-static/resources/view/device-egress/$asset-v56.js" || exit 1
+    test -s "/www/luci-static/resources/view/device-egress/$asset-v57.js" || exit 1
 done
 fw4 check
 fw4 reload
 /etc/init.d/device-egress enable
 /etc/init.d/device-egress start
 bftlocal doctor
-echo 'BFT Local 2.2.0 installed.'
+echo 'BFT Local 2.2.1 installed.'
 '''
 bundle = tar([('install.sh',install.encode(),0o755),*assets])
-name = 'bftexit-install-v2.2.0-aarch64_generic.tar.gz'
+name = 'bftexit-install-v2.2.1-aarch64_generic.tar.gz'
 (out / name).write_bytes(bundle)
 print(name,sha(bundle))

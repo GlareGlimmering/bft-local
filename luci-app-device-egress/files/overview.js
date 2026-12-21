@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v56 as widgets';
+'require view.device-egress.widgets-v57 as widgets';
 
 const tr = widgets.tr;
 
@@ -828,8 +828,7 @@ return baseclass.extend({
 				]),
 				E('details', { class: 'bft-card bft-lan', open: true }, [
 					E('summary', {}, [tr("LAN devices", "局域网设备") + ' · ' + devices.length]),
-					...(devices.length ? devices.map(device => device.paused ?
-                        E('div', { class: 'bft-paused', 'aria-disabled': 'true' }, [detail(device.ip, deviceLabel(device) + ' · ' + device.lan + tr(' · Not monitored', ' · 未监听'))]) :
+					...(devices.length ? devices.map(device =>
                         detail(copyIP(device.ip), deviceLabel(device) +
 						(bindings.some(binding => binding.ip === device.ip && binding.mac === device.mac) ? tr(" \u00b7 Bound", " · 已绑定") : '')))
 						: [E('p', {}, [tr("No LAN devices discovered.", "暂无已发现的局域网设备。")])]),

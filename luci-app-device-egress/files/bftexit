@@ -2,7 +2,7 @@
 set -eu
 
 case "${1:-}" in
-    version) echo "BFT Local 2.2.0"; exit 0 ;;
+    version) echo "BFT Local 2.2.1"; exit 0 ;;
     doctor|status)
         failed=0
         check() {
@@ -10,12 +10,12 @@ case "${1:-}" in
             if "$@" >/dev/null 2>&1; then echo "OK    $label"
             else echo "CHECK $label"; failed=1; fi
         }
-        echo 'BFT Local 2.2.0'
-        check 'LuCI menu' grep -q panel-v56 /usr/share/luci/menu.d/luci-app-device-egress.json
+        echo 'BFT Local 2.2.1'
+        check 'LuCI menu' grep -q panel-v57 /usr/share/luci/menu.d/luci-app-device-egress.json
         for file in panel overview widgets subscriptions rulesets access; do
-            check "$file" test -s "/www/luci-static/resources/view/device-egress/$file-v56.js"
+            check "$file" test -s "/www/luci-static/resources/view/device-egress/$file-v57.js"
         done
-        check CSS test -s /www/luci-static/resources/view/device-egress/editor-v56.css
+        check CSS test -s /www/luci-static/resources/view/device-egress/editor-v57.css
         check ACL test -s /usr/share/rpcd/acl.d/luci-app-device-egress.json
         for tool in wg nft sing-box ip device-egress; do check "$tool" command -v "$tool"; done
         n=0
@@ -27,10 +27,12 @@ case "${1:-}" in
         exit "$failed" ;;
     update)
         [ "$#" -eq 2 ] || { echo 'Usage: bftlocal update vX.Y.Z[-rc.N]'; exit 2; }
-        echo "$2" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || exit 2
+        tag=v${2#v}
+        case "$tag" in *[!0-9v.rc-]*) echo 'Invalid version. Example: bftlocal update v2.2.1' >&2; exit 2 ;; esac
+        echo "$tag" | grep -Eq '^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$' || { echo 'Invalid version. Example: bftlocal update v2.2.1' >&2; exit 2; }
         work=$(mktemp -d)
         trap 'rm -f "$work/install.sh"; rmdir "$work"' EXIT
-        curl -fsSL --proto '=https' --proto-redir '=https' --retry 2 --max-time 60 -o "$work/install.sh" "https://raw.githubusercontent.com/GlareGlimmering/bft-local/$2/install.sh"
+        curl -fsSL --proto '=https' --proto-redir '=https' --connect-timeout 12 --retry 3 --retry-all-errors --retry-max-time 120 --max-time 60 -o "$work/install.sh" "https://raw.githubusercontent.com/GlareGlimmering/bft-local/$tag/install.sh"
         sh "$work/install.sh"; exit 0 ;;
 esac
 purge=0

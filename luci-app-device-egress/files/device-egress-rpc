@@ -246,7 +246,7 @@ active_leases() {
 discovered_devices() {
     {
         active_leases
-        for nic in $(lan_devices all); do ip -4 neigh show dev "$nic"; done | awk '
+        for nic in $(lan_devices); do ip -4 neigh show dev "$nic"; done | awk '
             $1 ~ /^[0-9.]+$/ && $NF ~ /^(REACHABLE|STALE|DELAY|PROBE|PERMANENT|NOARP)$/ {
                 for (i = 2; i < NF; i++)
                     if ($i == "lladdr") print tolower($(i+1)), $1, "neighbor", "*"
@@ -869,9 +869,8 @@ EOF
         json_close_object
     fi
     forward=$(nft list chain inet fw4 device_egress_shared_forward 2>/dev/null)
-    local nic paused scope all_lans
-    scope=$(listen_scope)
-    all_lans=$(lan_devices all)
+    local nic paused monitored_lans
+    monitored_lans=$(lan_devices)
     json_add_array bindings
     while read -r ip mac dns iface table mode; do
         [ -n "$ip" ] || continue
@@ -906,12 +905,10 @@ EOF
     json_close_array
     json_add_array devices
     while IFS=' ' read -r mac ip source name; do
-        nic=$(saved_lan "$ip" /etc/nftables.d/86-device-egress-shared.nft) ||
-            nic=$(lan_for_ip "$ip" "$all_lans") || continue
-        paused=0
-        scope_includes "$scope" "$nic" || paused=1
+        [ -n "$ip" ] || continue
+        nic=$(lan_for_ip "$ip" "$monitored_lans") || continue
         json_add_object ''
-        json_add_boolean paused "$paused"
+        json_add_boolean paused 0
         json_add_string lan "$nic"
         json_add_string mac "$mac"
         json_add_string ip "$ip"
@@ -919,10 +916,7 @@ EOF
         json_add_string name "$name"
         json_close_object
     done <<EOF
-$({
-    discovered_devices
-    "$backend" bindings | awk '{print $2, $1, "binding", "*"}'
-} | awk '!seen[$2]++')
+$(discovered_devices)
 EOF
     json_close_array
     json_dump
@@ -1512,6 +1506,8 @@ change_subscription() (
 case "${1:-}:${2:-}" in
     call:preflight)
         json_init
+        version=$(sed -n 's/^Version: //p' /usr/lib/opkg/info/luci-app-device-egress.control 2>/dev/null | sed 's/-[0-9]*$//;s/~rc/-rc./')
+        json_add_string version "$version"
         offload=0
         flow_enabled && offload=1
         json_add_boolean offload "$offload"

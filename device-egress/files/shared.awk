@@ -24,7 +24,14 @@ NF >= 5 {
         split(paths[j], pair, "=")
         if (pair[1] !~ /^[a-zA-Z0-9_.-]+$/ || pair[2] !~ /^[0-9.]+\/[0-9]+$/) exit 1
         target = "\"" pair[1] "\""
-        if (target == lan) continue
+        if (target == lan) {
+            # Only management traffic to a local address on this LAN.
+            # Return to fw4 for the final zone decision. Never exempt DNS or DNAT.
+            gateway = match_device " ip daddr " pair[2] " fib daddr type local ct status != dnat"
+            input[++i] = gateway " icmp type echo-request counter return"
+            input[++i] = gateway " tcp dport { 22, 80, 443 } counter return"
+            continue
+        }
         dst = " ip daddr " pair[2]
         dnat[++d] = match_device dst " counter return"
         route[++r] = match_device dst " meta mark set 0x424654 counter return"
