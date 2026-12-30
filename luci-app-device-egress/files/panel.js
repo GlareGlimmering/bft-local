@@ -1,11 +1,11 @@
 'use strict';
 'require view';
 'require rpc';
-'require view.device-egress.widgets-v57 as widgets';
-'require view.device-egress.overview-v57 as overview';
-'require view.device-egress.subscriptions-v57 as subscriptions';
-'require view.device-egress.rulesets-v57 as rulesets';
-'require view.device-egress.access-v57 as access';
+'require view.device-egress.widgets-v58 as widgets';
+'require view.device-egress.overview-v58 as overview';
+'require view.device-egress.subscriptions-v58 as subscriptions';
+'require view.device-egress.rulesets-v58 as rulesets';
+'require view.device-egress.access-v58 as access';
 
 const check = rpc.declare({ object: 'luci.device-egress', method: 'preflight', reject: true });
 const pages = { overview, subscriptions, rulesets, access };
@@ -13,7 +13,7 @@ const tr = widgets.tr;
 
 return view.extend({
 	async load() {
-		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v57.css') });
+		const css = E('link', { rel: 'stylesheet', href: L.resource('view/device-egress/editor-v58.css') });
 		this.style = css;
 		await new Promise((resolve, reject) => {
 			css.onload = resolve;

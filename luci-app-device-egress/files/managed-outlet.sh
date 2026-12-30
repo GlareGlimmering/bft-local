@@ -49,7 +49,7 @@ bft_native_up() (
             peer "$pub" endpoint "127.0.0.1:$managed_port" allowed-ips 0.0.0.0/0 persistent-keepalive 25 &&
         [ "$(wg show "$dev" public-key)" = "$(uci -q get "network.$dev.private_key" | wg pubkey)" ] &&
         ip -4 address add "$addr" dev "$dev" &&
-        ip link set dev "$dev" mtu 1380 up || exit 1
+        ip link set dev "$dev" mtu "$(uci -q get "network.$dev.mtu" || echo 1420)" up || exit 1
     trap - EXIT
 )
 

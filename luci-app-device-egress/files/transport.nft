@@ -1,0 +1,3 @@
+# Before the device forward verdict. Never raise a smaller advertised MSS.
+meta nfproto ipv4 oifname { "wg_egress", "wg_egress2", "wg_egress3", "wg_egress4", "wg_egress5", "wg_egress6", "wg_egress7", "wg_egress8", "wg_egress9" } tcp flags & (syn | rst) == syn tcp option maxseg size > 1380 counter tcp option maxseg size set 1380
+meta nfproto ipv4 iifname { "wg_egress", "wg_egress2", "wg_egress3", "wg_egress4", "wg_egress5", "wg_egress6", "wg_egress7", "wg_egress8", "wg_egress9" } tcp flags & (syn | rst) == syn tcp option maxseg size > 1380 counter tcp option maxseg size set 1380

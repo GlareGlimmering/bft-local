@@ -6,7 +6,13 @@ BFT Local for ImmortalWrt is the ImmortalWrt component of Better Fingerprint Tra
 
 BFT Local runs on the lab router and selects which devices take the experimental route. The BFT relay carries their traffic and BFT Exit manages the receiving endpoint.
 
-## Stable v2.2.1
+## Stable v2.3.0
+
+New managed tunnels use MTU 1420. The installer migrates the previous 1380 setting on verified Local profiles when there are no pending network edits. It preserves other MTU values. Firewall4 limits forwarded IPv4 TCP SYN and SYN-ACK advertisements to MSS 1380 on the reserved interfaces wg_egress and wg_egress2 through wg_egress9. Smaller values stay intact. Keep flow offloading disabled.
+
+A previously bound node retains its key across unbinding, subscription reordering and manual URL replacement. Verify legacy keys whose binding history is unknown.
+
+For remote routes, enable Smooth downloads on the corresponding BFT Exit v2.1.0 peer to reproduce the tested queue policy. Local does not install a second shaper or change system socket buffers. Throughput depends on the path and available bandwidth.
 
 LAN discovery now lists devices only on monitored interfaces. Existing bindings on excluded interfaces stay paused. The dashboard reads the installed package version. Bound clients can reach their own LAN gateway for ping, SSH and web management where firewall zone policy permits. The installer retries HTTPS downloads with curl and verifies the bundle checksum before installation.
 
@@ -38,31 +44,31 @@ The router policy covers local IPv4 TCP and UDP applications. Loopback DNS goes 
 
 Open **Access control** to select one or more LAN devices. Local defaults to all directly connected IPv4 Ethernet, bridge and VLAN networks, independently of HomeProxy. **Bind interface** selects the uplink for Local to Relay connections. Automatic selection uses the system route. Local excludes the WAN zone, default uplinks, loopback and common tunnel interfaces. Check **Routing rules** for the detected devices. After confirmation, excluding an interface pauses its bindings and hides its devices from discovery. Selecting it again restores the saved routes and routing modes. Excluded devices follow the remaining router policies and may reach the WAN directly. SSH replies from bound devices on TCP port 22 can reach the router for sessions it initiated, subject to its input firewall. Each binding stores its ingress device so it can be removed while the link is down. After moving a device across networks, remove its previous binding and bind it again. Review the Kill Switch scope and reapply it when the LAN topology changes. Existing v2.0.2 bindings retain their original bridge.
 
-## Stable v2.2.1 installation or upgrade
+## Stable v2.3.0 installation or upgrade
 
 Run `opkg update` to refresh the package index before installing dependencies. The optional router traffic feature also requires `opkg install kmod-nft-socket` and cgroup v2.
 
 A clean installation starts without device bindings. Back up the router configuration and BFT data before upgrading. Existing HP bindings need a running HomeProxy TUN and both rule sets. Keep software and hardware flow offloading disabled. The installer reloads firewall4.
 
-On versions that already include the Local updater, run `bftlocal update v2.2.1`. Starting with v2.2.1, the updater also accepts a version without the leading `v`. For earlier builds, use the installer below.
+On versions that already include the Local updater, run `bftlocal update v2.3.0`. Starting with v2.2.1, the updater also accepts a version without the leading `v`. For earlier builds, use the installer below.
 
-The [v2.2.1 stable release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.2.1) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
+The [v2.3.0 stable release](https://github.com/GlareGlimmering/bft-local/releases/tag/v2.3.0) provides a bundle for ImmortalWrt with `opkg` and architecture `aarch64_generic`. Run the pinned installer as root on the router to install or upgrade in place.
 
 ```sh
 installer=$(mktemp) &&
-curl -fLsS --retry 3 --connect-timeout 12 --max-time 90 -o "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.2.1/install.sh &&
+curl -fLsS --retry 3 --connect-timeout 12 --max-time 90 -o "$installer" https://raw.githubusercontent.com/GlareGlimmering/bft-local/v2.3.0/install.sh &&
 sh "$installer"
 ```
 
-For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.2.1/bftexit-install-v2.2.1-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
+For routers that cannot reach GitHub directly, download the [aarch64_generic bundle](https://github.com/GlareGlimmering/bft-local/releases/download/v2.3.0/bftexit-install-v2.3.0-aarch64_generic.tar.gz) on a computer and copy it to `/tmp/` on the router. Then run:
 
 ```sh
 work=$(mktemp -d) &&
-tar -xzf /tmp/bftexit-install-v2.2.1-aarch64_generic.tar.gz -C "$work" &&
+tar -xzf /tmp/bftexit-install-v2.3.0-aarch64_generic.tar.gz -C "$work" &&
 sh "$work/install.sh"
 ```
 
-The bundle includes all three BFT packages. Install any missing system dependencies from your firmware feeds before running it offline. The bundle installs `device-egress 0.1.0-18`, `luci-app-device-egress 2.2.1-1`, and `bftexit 2.2.1-1`. Existing bindings and configuration are reused.
+The bundle includes all three BFT packages. Install any missing system dependencies from your firmware feeds before running it offline. The bundle installs `device-egress 0.1.0-18`, `luci-app-device-egress 2.3.0-1`, and `bftexit 2.3.0-1`. Existing bindings and configuration are reused.
 
 ### Build from source
 

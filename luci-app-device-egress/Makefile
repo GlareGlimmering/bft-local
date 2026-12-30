@@ -1,7 +1,7 @@
 include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-device-egress
-PKG_VERSION:=2.2.1
+PKG_VERSION:=2.3.0
 PKG_RELEASE:=1
 
 include $(INCLUDE_DIR)/package.mk
@@ -22,7 +22,7 @@ define Package/bftexit
   SUBMENU:=3. Applications
   TITLE:=BFT Local for ImmortalWrt
   DEPENDS:=+luci-app-device-egress
-  EXTRA_DEPENDS:=luci-app-device-egress (>= 2.2.1-1)
+  EXTRA_DEPENDS:=luci-app-device-egress (>= 2.3.0-1)
   PKGARCH:=all
 endef
 
@@ -34,6 +34,9 @@ define Build/Compile
 endef
 
 define Package/luci-app-device-egress/install
+	$(INSTALL_DIR) $(1)/usr/share/nftables.d/chain-pre/forward
+	$(INSTALL_DATA) ./files/transport.nft $(1)/usr/share/nftables.d/chain-pre/forward/80-bft-local-mss.nft
+	$(INSTALL_BIN) ./files/transport-upgrade $(1)/usr/libexec/device-egress-transport-upgrade
 	$(INSTALL_DIR) $(1)/usr/libexec/rpcd $(1)/usr/share/rpcd/acl.d $(1)/usr/share/luci/menu.d
 	$(INSTALL_DIR) $(1)/etc/init.d $(1)/usr/sbin
 	$(INSTALL_BIN) ./files/router-init $(1)/etc/init.d/device-egress-router
@@ -51,13 +54,13 @@ define Package/luci-app-device-egress/install
 	$(INSTALL_DATA) ./files/subscription.uc $(1)/usr/libexec/device-egress-subscription.uc
 	$(INSTALL_DATA) ./files/acl.json $(1)/usr/share/rpcd/acl.d/luci-app-device-egress.json
 	$(INSTALL_DATA) ./files/menu.json $(1)/usr/share/luci/menu.d/luci-app-device-egress.json
-	$(INSTALL_DATA) ./files/panel.js $(1)/www/luci-static/resources/view/device-egress/panel-v57.js
-	$(INSTALL_DATA) ./files/overview.js $(1)/www/luci-static/resources/view/device-egress/overview-v57.js
-	$(INSTALL_DATA) ./files/subscriptions.js $(1)/www/luci-static/resources/view/device-egress/subscriptions-v57.js
-	$(INSTALL_DATA) ./files/rulesets.js $(1)/www/luci-static/resources/view/device-egress/rulesets-v57.js
-	$(INSTALL_DATA) ./files/access.js $(1)/www/luci-static/resources/view/device-egress/access-v57.js
-	$(INSTALL_DATA) ./files/editor.css $(1)/www/luci-static/resources/view/device-egress/editor-v57.css
-	$(INSTALL_DATA) ./files/widgets.js $(1)/www/luci-static/resources/view/device-egress/widgets-v57.js
+	$(INSTALL_DATA) ./files/panel.js $(1)/www/luci-static/resources/view/device-egress/panel-v58.js
+	$(INSTALL_DATA) ./files/overview.js $(1)/www/luci-static/resources/view/device-egress/overview-v58.js
+	$(INSTALL_DATA) ./files/subscriptions.js $(1)/www/luci-static/resources/view/device-egress/subscriptions-v58.js
+	$(INSTALL_DATA) ./files/rulesets.js $(1)/www/luci-static/resources/view/device-egress/rulesets-v58.js
+	$(INSTALL_DATA) ./files/access.js $(1)/www/luci-static/resources/view/device-egress/access-v58.js
+	$(INSTALL_DATA) ./files/editor.css $(1)/www/luci-static/resources/view/device-egress/editor-v58.css
+	$(INSTALL_DATA) ./files/widgets.js $(1)/www/luci-static/resources/view/device-egress/widgets-v58.js
 	$(INSTALL_DATA) ./files/logo.svg ./files/favicon.svg $(1)/www/luci-static/resources/view/device-egress/
 endef
 
@@ -65,6 +68,8 @@ define Package/luci-app-device-egress/postinst
 #!/bin/sh
 [ -z "$${IPKG_INSTROOT:-}" ] || exit 0
 rm -f /tmp/luci-indexcache.*
+/usr/libexec/device-egress-transport-upgrade || exit 1
+/usr/libexec/rpcd/luci.device-egress migrate-identities || echo "Check node key migration before unbinding."
 /etc/init.d/rpcd reload
 /usr/sbin/bftlocal doctor || echo "BFT Local needs attention. Run bftlocal doctor after installation."
 echo "Open Services > BFT Local. Sign out of LuCI and back in if the menu is missing."

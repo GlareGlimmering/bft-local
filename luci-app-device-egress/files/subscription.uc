@@ -102,6 +102,11 @@ function fingerprint(node) {
     return sha256(sprintf('%J', [node.server, node.port, node.password, node.sni, node.obfs]));
 }
 
+// Slots belong to nodes, not to positions in a refreshed feed.
+function nodeSlot(node, pos) {
+    return node.keySlot || sprintf('%d', pos);
+}
+
 function selected(stored, revision, index) {
     if (stored.revision != revision || !match(index || '', /^[0-9]{1,2}$/) || !stored.nodes[int(index)])
         die('Stale subscription or invalid node');
@@ -215,13 +220,21 @@ if (command == 'host-url') {
         previousCount: stored?.url == url ? stored.previousCount : null });
 } else if (command == 'refresh') {
     const stored = json(readfile(ARGV[1]));
-    const edits = {};
-    for (let node in stored.nodes)
-        if (node.original)
-            edits[node.original] = node;
+    const previous = {};
+    for (let pos, old in stored.nodes) {
+        const hash = old.original || fingerprint(old);
+        if (!previous[hash]) previous[hash] = [];
+        push(previous[hash], { old, slot:nodeSlot(old, pos) });
+    }
     stored.previousCount = length(stored.nodes);
     stored.updated = time();
-    stored.nodes = map(parseSubscription(readfile(ARGV[2])), node => edits[fingerprint(node)] || node);
+    stored.nodes = map(parseSubscription(readfile(ARGV[2])), (node, pos) => {
+        const entries = previous[fingerprint(node)];
+        const prior = entries && length(entries) ? shift(entries) : null;
+        const next = prior?.old?.original ? prior.old : node;
+        next.keySlot = prior ? prior.slot : sha256(sprintf('%s:%d', ARGV[3], pos));
+        return next;
+    });
     stored.revision = ARGV[3];
     print(stored);
 } else if (command == 'node-settings') {
@@ -244,6 +257,8 @@ if (command == 'host-url') {
     } else {
         stored.nodes[int(request.index)] = editNode(node, request);
     }
+    if (node.keySlot)
+        stored.nodes[int(request.index)].keySlot = node.keySlot;
     if (stored.manual)
         stored.name = stored.nodes[0].label;
     stored.revision = ARGV[3];
@@ -255,7 +270,9 @@ if (command == 'host-url') {
 } else if (command == 'check') {
     if (json(readfile(ARGV[1])).revision != ARGV[2])
         exit(1);
-} else if (command == 'list' || command == 'affected' || command == 'settings') {
+} else if (command == 'slot') {
+    print(nodeSlot(selected(json(readfile(ARGV[1])), ARGV[2], ARGV[3]), int(ARGV[3])));
+} else if (command == 'owners' || command == 'list' || command == 'affected' || command == 'settings') {
     let outbound = null;
     if (command != 'settings') {
         const config = readfile(ARGV[2]);
@@ -290,8 +307,21 @@ if (command == 'host-url') {
                 entry.failed = int(readfile('/tmp/bft-refresh-error-' + id) || '0');
             }
         else
-            entry.nodes = map(subscription.nodes, (node) => ({ label: node.label, endpoint: nodeEndpoint(node.server, node.port), active: !!matches(node, outbound), outlets: filter(keys(outbounds), name => matches(node, outbounds[name])) }));
+            entry.nodes = map(subscription.nodes, (node, pos) => ({ slot:nodeSlot(node, pos), label: node.label, endpoint: nodeEndpoint(node.server, node.port), active: !!matches(node, outbound), outlets: filter(keys(outbounds), name => matches(node, outbounds[name])) }));
         push(subscriptions, entry);
+    }
+    if (command == 'owners') {
+        const owners = {};
+        for (let source in subscriptions)
+            for (let node in source.nodes)
+                for (let iface in node.outlets) {
+                    if (owners[iface] || length(node.outlets) != 1)
+                        die('Ambiguous route owner');
+                    owners[iface] = source.id + '-' + node.slot;
+                }
+        for (let iface in keys(owners))
+            printf('%s %s\n', iface, owners[iface]);
+        exit(0);
     }
     if (command == 'affected') {
         const request = json(readfile(ARGV[3]));

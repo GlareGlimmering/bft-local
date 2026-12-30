@@ -4,7 +4,7 @@ set -eu
 [ "$(id -u)" -eq 0 ] || { echo "Run this installer as root." >&2; exit 1; }
 command -v opkg >/dev/null || { echo "This installer requires ImmortalWrt with opkg." >&2; exit 1; }
 
-url=https://github.com/GlareGlimmering/bft-local/releases/download/v2.2.1/bftexit-install-v2.2.1-aarch64_generic.tar.gz
+url=https://github.com/GlareGlimmering/bft-local/releases/download/v2.3.0/bftexit-install-v2.3.0-aarch64_generic.tar.gz
 work=$(mktemp -d)
 trap 'rm -f "$work/bftexit-install.tar.gz" "$work/install.sh" "$work/"*.ipk; rmdir "$work"' EXIT
 cd "$work"
@@ -18,6 +18,6 @@ if command -v curl >/dev/null; then
 else
     wget -T 45 -O bftexit-install.tar.gz "$url"
 fi
-printf '%s  %s\n' 'c42b6909624e148ab17183beb4db6a2580c5659c834eed436a26926b0575086d' bftexit-install.tar.gz | sha256sum -c -
+printf '%s  %s\n' 'c94684dc90815b052a0cea41fabb8ab5446f11ae76802bea1aa6509b555283e3' bftexit-install.tar.gz | sha256sum -c -
 tar -xzf bftexit-install.tar.gz
 sh ./install.sh

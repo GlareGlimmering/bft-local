@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v57 as widgets';
+'require view.device-egress.widgets-v58 as widgets';
 
 const tr = widgets.tr;
 
@@ -46,7 +46,7 @@ const rotateLocalKey = rpc.declare({
 });
 const switchNode = rpc.declare({
 	object: 'luci.device-egress', method: 'switchNode',
-	params: ['id', 'revision', 'index', 'outlet', 'owner', 'tunnel', 'current', 'key', 'address', 'port', 'previous'], reject: true
+	params: ['id', 'revision', 'index', 'outlet', 'owner', 'tunnel', 'current', 'key', 'address', 'port', 'previous', 'identity'], reject: true
 });
 const prepareTunnelKey = rpc.declare({
 	object: 'luci.device-egress', method: 'prepareTunnelKey', params: ['id', 'revision', 'index'], reject: true
@@ -623,10 +623,10 @@ return baseclass.extend({
                     }
 					if (reuse) {
 						if (conflict.peer_key !== draft.peer || !await widgets.confirmAction(
-							tr('Keep existing tunnel?', '保留已有隧道？'),
-							tr('This setup belongs to the current peer. Switching its Relay keeps the current Local key. For a new tunnel use a separate peer IPv4.',
-								'该配置属于当前 Peer。仅切换中转将沿用当前线路公钥。要建立新隧道，请填写新 Peer 的独立 IPv4。'),
-							tr('Keep current key', '沿用当前公钥'))) {
+							tr('Switch node and Local key?', '切换节点和 Local 公钥？'),
+							tr('The tunnel address stays the same. Register the selected node’s Local key on this Exit peer before switching.',
+								'隧道地址保持不变。请先在对应 Exit Peer 登记所选节点的 Local 公钥。'),
+							tr('Switch node', '切换节点'))) {
 							showError(tr('Use a unique tunnel IPv4 for the new peer.', '请为新 Peer 使用独立的隧道 IPv4。'));
 							return;
 						}
@@ -638,7 +638,7 @@ return baseclass.extend({
 						return run(control, async () => {
 							const result = await switchNode(node.id, node.revision, String(node.index), conflict.interface,
 								[binding.ip, binding.mac, binding.dns].join(' '), draft.tunnel, conflict.peer_key,
-								draft.peer, draft.host, String(draft.port), conflict.relay.address + ':' + conflict.relay.port);
+								draft.peer, draft.host, String(draft.port), conflict.relay.address + ':' + conflict.relay.port, draft.identity);
 							if (result.result !== 'ok') throw new Error(result.message);
 							close();
 							return result;
@@ -734,11 +734,17 @@ return baseclass.extend({
 					feedback
 				]);
 			};
+			const routeWarning = (binding, outlet) => !binding.policy_ready || !outlet?.up ||
+				(binding.routing_mode === 'hp' && (data.hp_status !== 'ready' || data.ruleset_status !== 'ready'));
+			const keyState = outlet => {
+				const users = bindings.filter(b => b.interface === outlet.interface && !b.paused);
+				if (!users.length) return tr('Idle', '空闲');
+				return users.some(b => routeWarning(b, outlet)) ? tr('Check route', '异常') : tr('In use', '使用中');
+			};
 			const statusLine = binding => {
 				const outlet = outlets.find(o => o.interface === binding.interface);
-				const hp = binding.routing_mode === 'hp';
 				const age = outlet?.handshake ? data.observed_at - outlet.handshake : null;
-				const warning = !binding.policy_ready || !outlet?.up || (hp && (data.hp_status !== 'ready' || data.ruleset_status !== 'ready'));
+				const warning = routeWarning(binding, outlet);
 				const recent = !warning && age !== null && age >= 0 && age < 180;
 				const text = warning ? tr('Check route', '检查线路') : recent ? tr('Recent handshake', '近期握手') :
 					age === null ? tr('Awaiting handshake', '等待握手') : tr('Last handshake · ', '上次握手 · ') + new Date(outlet.handshake * 1000).toLocaleString();
@@ -798,7 +804,7 @@ return baseclass.extend({
 						}, [tr('Prepare next route key', '提前生成下一条线路公钥')])
 					] : []),
 					...outlets.filter(item => item.public_key && (item.relay || item.persistent || item.up)).flatMap(item => [
-						E('strong', { style: 'display:block;margin-top:14px' }, [item.relay ? bindingName(item.interface) + ' · ' + item.tunnel_ipv4 : tr('Default', '默认')]),
+						E('strong', { style: 'display:block;margin-top:14px' }, [item.relay ? bindingName(item.interface) + ' · ' + item.tunnel_ipv4 + ' · ' + keyState(item) : tr('Default', '默认')]),
 						...(outlets.some(other => other !== item && other.public_key === item.public_key) ?
 							[E('small', { class: 'bft-hint' }, [tr('Legacy shared key. Rotate only when ready to update this Exit peer.',
 								'旧线路共用公钥。轮换后需同步更新本线路的 Exit Peer。')])] : []),
@@ -810,14 +816,18 @@ return baseclass.extend({
 					}),
 					...nodes.flatMap(node => {
 						if (data.pending_keys?.[node.id + '-sub']) return [];
-						const value = data.pending_keys?.[node.id + '-' + node.index];
+						const ref = node.id + '-' + (node.slot ?? node.index);
+						const saved = data.saved_keys?.[ref];
+						const value = saved || data.pending_keys?.[ref];
 						if (node.outlets?.length) return [];
 						if (!value) return writable && nextEgress ? [
 							E('button', { type: 'button', class: 'bft-button bft-button-kind',
 								click: event => run(event.currentTarget, () => prepareTunnelKey(node.id, node.revision, String(node.index)))
 							}, [tr('Prepare key for ', '生成线路公钥 · ') + nodeName(node)])
 						] : [];
-						return [renderKeys({ public_key: value, keyLabel: nodeName(node) + tr(' · Pending', ' · 待绑定') }, false)];
+						const state = saved ? tr(' · Idle', ' · 空闲') : data.unverified_keys?.[ref] ?
+							tr(' · Check key against Relay or Exit', ' · 待核对（请比对远端 Peer 中的 Local 公钥）') : tr(' · Pending', ' · 待绑定');
+						return [renderKeys({ public_key: value, keyLabel: nodeName(node) + state }, false)];
 					}),
 					...(!outlets.some(item => item.interface === 'wg_egress' && item.public_key) ? [
 						E('p', {}, [tr("Initialize the local WireGuard key first. The private key stays on the router.", "首次使用时，先初始化本机 WireGuard 密钥。私钥保存在路由器上。")]),

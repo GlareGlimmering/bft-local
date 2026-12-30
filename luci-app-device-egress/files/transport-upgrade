@@ -1,0 +1,29 @@
+#!/bin/sh
+# Only migrate profiles owned by Local. No network reload or peer restart.
+set -e
+. /usr/libexec/device-egress-managed-outlet
+lock /var/lock/device-egress.lock
+trap 'lock -u /var/lock/device-egress.lock' EXIT
+changes=$(uci changes network)
+[ -z "$changes" ] || { echo "Pending network edits. Skipping MTU migration." >&2; exit 0; }
+umask 077
+stage=$(mktemp -d)
+trap 'rm -f "$stage/network"; rmdir "$stage"; lock -u /var/lock/device-egress.lock' EXIT
+targets=
+for suffix in "" 2 3 4 5 6 7 8 9; do
+    dev=wg_egress$suffix
+    [ "$(uci -q get "network.$dev.mtu")" = 1380 ] || continue
+    is_managed_outlet "$dev" || continue
+    uci -t "$stage" set "network.$dev.mtu=1420"
+    targets="$targets $dev"
+done
+[ -n "$targets" ] || exit 0
+changes=$(uci changes network)
+[ -z "$changes" ] || exit 1
+uci -t "$stage" commit network
+for dev in $targets; do
+    [ "$(uci -q get "network.$dev.mtu")" = 1420 ] || exit 1
+    if wg show "$dev" public-key >/dev/null 2>&1; then
+        ip link set dev "$dev" mtu 1420 || echo "Restart $dev to load MTU 1420." >&2
+    fi
+done

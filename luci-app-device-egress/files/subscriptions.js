@@ -2,7 +2,7 @@
 'require baseclass';
 'require rpc';
 'require dom';
-'require view.device-egress.widgets-v57 as widgets';
+'require view.device-egress.widgets-v58 as widgets';
 
 const tr = widgets.tr;
 
